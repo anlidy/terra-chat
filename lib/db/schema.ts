@@ -374,16 +374,20 @@ export const documentChunk = pgTable(
       .notNull()
       .references(() => documentResource.id, { onDelete: "cascade" }),
     content: text("content").notNull(),
+    // Jieba-segmented copy of content for full-text search (null for chunks
+    // indexed before segmentation; those fall back to the raw content)
+    searchText: text("searchText"),
     embedding: vector("embedding", { dimensions: 1024 }),
     chunkIndex: integer("chunkIndex").notNull(),
     pageNumber: integer("pageNumber"), // Page number for citation (null for non-paginated docs)
     createdAt: timestamp("createdAt").notNull().defaultNow(),
   },
   (table) => ({
-    // PostgreSQL full-text index using 'simple' for multilingual support
-    contentSearchIdx: index("content_search_idx").using(
+    // PostgreSQL full-text index; 'simple' keeps the application's jieba
+    // segmentation as-is. Must match the expression used by lexicalSearch.
+    searchTextIdx: index("chunk_search_text_idx").using(
       "gin",
-      sql`to_tsvector('simple', ${table.content})`
+      sql`to_tsvector('simple', coalesce(${table.searchText}, ${table.content}))`
     ),
   })
 );

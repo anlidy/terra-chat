@@ -10,8 +10,19 @@ import {
   RAG_PIPELINE_VERSION,
 } from "../../lib/rag/config";
 import { retrieveDocumentChunks } from "../../lib/rag/retrieve";
-import type { RerankerAttempt, RetrievalStrategy } from "../../lib/rag/types";
-import { evaluateRetrievalCase, type RetrievalCaseResult } from "./metrics";
+import type {
+  RerankerAttempt,
+  RetrievalDiagnostics,
+  RetrievalStrategy,
+  RetrievedChunk,
+} from "../../lib/rag/types";
+import { EVIDENCE_MATCHER } from "./evidence-match";
+import {
+  evaluateRetrievalCase,
+  median,
+  type RetrievalCaseResult,
+} from "./metrics";
+import { parseMinRerankScore, parsePositiveInteger } from "./options";
 import {
   hashFiles,
   hashPath,
@@ -23,7 +34,11 @@ import {
   latestReportFileStem,
   renderMarkdownReport,
 } from "./report";
-import { evalRetrievedChunkSchema, parseEvalCases } from "./schema";
+import {
+  evalRetrievedChunkSchema,
+  parseEvalCases,
+  type RagEvalCase,
+} from "./schema";
 
 const K = 5;
 
@@ -38,7 +53,58 @@ export type RetrievalRunConfig = {
   strategy: RetrievalStrategy;
   useRerank: boolean;
   k: number;
+  /** Timed runs per case (latency = median). Defaults to 1. */
+  repeat?: number;
+  /** Rerank threshold applied during retrieval; null keeps every chunk. */
+  minRerankScore?: number | null;
+  /**
+   * Added to gold page numbers so they use the parser's 1-based pages
+   * (FinanceBench publishes zero-based pages).
+   */
+  evidencePageOffset?: number;
 };
+
+function parseEvidencePageOffset(value: string | undefined): number {
+  const parsed = Number(value ?? 0);
+  if (!Number.isInteger(parsed)) {
+    throw new Error("--evidence-page-offset must be an integer");
+  }
+  return parsed;
+}
+
+export function offsetEvidencePages(
+  evalCase: RagEvalCase,
+  offset: number
+): RagEvalCase {
+  return offset === 0
+    ? evalCase
+    : {
+        ...evalCase,
+        evidencePages: evalCase.evidencePages.map((page) => page + offset),
+      };
+}
+
+/** Median of each stage across runs; counts and errors from the first run. */
+export function mergeDiagnostics(
+  runs: RetrievalDiagnostics[]
+): RetrievalDiagnostics {
+  const [first = {}] = runs;
+  const merged: RetrievalDiagnostics = { ...first };
+  for (const field of [
+    "embedMs",
+    "vectorMs",
+    "lexicalMs",
+    "rerankMs",
+  ] as const) {
+    const values = runs.flatMap((run) =>
+      run[field] === undefined ? [] : [run[field]]
+    );
+    if (values.length > 0) {
+      merged[field] = median(values);
+    }
+  }
+  return merged;
+}
 
 function optionValue(args: string[], name: string): string | undefined {
   const prefix = `--${name}=`;
@@ -86,6 +152,11 @@ export function parseRetrievalRunConfig({
     strategy: strategy as RetrievalStrategy,
     useRerank: rerank === "true",
     k: K,
+    repeat: parsePositiveInteger(optionValue(args, "repeat"), "repeat"),
+    minRerankScore: parseMinRerankScore(optionValue(args, "min-rerank-score")),
+    evidencePageOffset: parseEvidencePageOffset(
+      optionValue(args, "evidence-page-offset")
+    ),
   };
 }
 
@@ -104,7 +175,11 @@ export async function runRetrieval(
   config: RetrievalRunConfig
 ): Promise<ReturnType<typeof buildRetrievalReport>> {
   const casesContents = await readFile(config.casesPath, "utf8");
-  const allCases = parseEvalCases(parseJsonLines(casesContents));
+  const allCases = parseEvalCases(parseJsonLines(casesContents)).map(
+    (evalCase) => offsetEvidencePages(evalCase, config.evidencePageOffset ?? 0)
+  );
+  const repeat = config.repeat ?? 1;
+  const minRerankScore = config.minRerankScore ?? null;
   const selectedCaseIds =
     config.caseIds === undefined ? undefined : new Set(config.caseIds);
   const evalCases =
@@ -131,17 +206,39 @@ export async function runRetrieval(
     `[eval:retrieval] Starting ${evalCases.length} cases (strategy=${config.strategy}, rerank=${config.useRerank}, k=${config.k})`
   );
 
+  const retrieve = (query: string, diagnostics: RetrievalDiagnostics) =>
+    retrieveDocumentChunks({
+      chatId: config.chatId,
+      documentIds: config.documentIds,
+      query,
+      limit: config.k,
+      strategy: config.strategy,
+      useRerank: config.useRerank,
+      minRerankScore,
+      diagnostics,
+    });
+
+  // The first query pays for connection setup and cold caches; keep it out of
+  // the measured latency.
+  if (evalCases[0] !== undefined) {
+    await retrieve(evalCases[0].query, {}).catch(() => undefined);
+  }
+
   for (const [index, evalCase] of evalCases.entries()) {
-    const startedAt = performance.now();
+    const latencies: number[] = [];
+    const diagnosticRuns: RetrievalDiagnostics[] = [];
     try {
-      const chunks = await retrieveDocumentChunks({
-        chatId: config.chatId,
-        documentIds: config.documentIds,
-        query: evalCase.query,
-        limit: config.k,
-        strategy: config.strategy,
-        useRerank: config.useRerank,
-      });
+      let chunks: RetrievedChunk[] = [];
+      for (let run = 0; run < repeat; run += 1) {
+        const diagnostics: RetrievalDiagnostics = {};
+        const startedAt = performance.now();
+        const runChunks = await retrieve(evalCase.query, diagnostics);
+        latencies.push(performance.now() - startedAt);
+        diagnosticRuns.push(diagnostics);
+        if (run === 0) {
+          chunks = runChunks;
+        }
+      }
       for (const chunk of chunks) {
         if (chunk.reranker !== undefined) {
           rerankers.add(chunk.reranker);
@@ -154,14 +251,16 @@ export async function runRetrieval(
         }
       }
       const retrieved = evalRetrievedChunkSchema.array().parse(chunks);
-      results.push(
-        evaluateRetrievalCase({
+      results.push({
+        ...evaluateRetrievalCase({
           evalCase,
           retrieved,
-          latencyMs: performance.now() - startedAt,
+          latencyMs: median(latencies),
           k: config.k,
-        })
-      );
+        }),
+        latencyRunsMs: latencies,
+        diagnostics: mergeDiagnostics(diagnosticRuns),
+      });
     } catch (error) {
       errorCount += 1;
       console.error(
@@ -171,9 +270,10 @@ export async function runRetrieval(
         ...evaluateRetrievalCase({
           evalCase,
           retrieved: [],
-          latencyMs: performance.now() - startedAt,
+          latencyMs: median(latencies),
           k: config.k,
         }),
+        diagnostics: mergeDiagnostics(diagnosticRuns),
         error: errorMessage(error),
       });
     }
@@ -217,7 +317,9 @@ export async function runRetrieval(
         : `zhipu/${RAG_EMBEDDING_MODEL}:${RAG_EMBEDDING_DIMENSIONS}`,
     rerankerAttempts: [...rerankerAttempts.values()],
     rerankers: actualRerankers,
-    minRelevance: null,
+    minRelevance: config.useRerank ? minRerankScore : null,
+    evidenceMatcher: EVIDENCE_MATCHER,
+    repeat,
   });
   const markdown = renderMarkdownReport(report);
   const fileStem = latestReportFileStem(dataset, strategy);

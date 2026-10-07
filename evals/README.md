@@ -62,7 +62,10 @@ pnpm eval:rag:real -- --dry-run
 - `--keep-data`：运行结束后保留新建的临时用户和 chat；
 - `--ingest-only`：只摄取并保留数据，日志会输出可复用的 chat ID；
 - `--reuse-chat=<uuid>`：跳过解析和 Embedding，复用已 ready 的评测 chat。
-- `--answer-model=<provider-id>/<model-id>`：用当前账号已配置的模型生成回答并运行同模型 judge，同时统计答案正确性、完整性、忠实度、引用、token、外部调用和已知模型价格下的成本。
+- `--answer-model=<provider-id>/<model-id>`：用当前账号已配置的模型生成回答并打分，同时统计答案正确性、完整性、忠实度、引用、token、外部调用和已知模型价格下的成本。
+- `--judge-model=<provider-id>/<model-id>`：用另一个模型当裁判；不传时与 answer 模型相同，报告标为 `same-model`。
+- `--repeat=<n>`：每个 case 计时 n 次，延迟取中位数（默认 1）。每组运行前都会先跑一次不计时的预热查询。
+- `--min-rerank-score=<0-1>`：检索时启用相关度阈值。做阈值标定时**不要**传，报告会给出阈值扫描表。
 
 摄取与策略评测可以分开，避免每次策略调整都重新解析文档：
 
@@ -137,7 +140,9 @@ fixture。`--corpus` 必须指向本次实际上传的完整语料文件或目�
 - 使用其公开的 150-case 样本和文档清单。
 - 上游仓库未发布明确的仓库级 license；使用或再分发前应核对上游条款，并保留
   来源与归属链接。
-- `evidence_page_num` 按上游值原样保留，采用**零基页码**；评测不会自行加一。
+- `evidence_page_num` 在规范化数据里按上游值原样保留（**零基页码**）；LlamaCloud
+  返回的页码从 1 开始，所以真实评测对英文集设置 `evidencePageOffset: 1`，在比较时
+  加一。手工运行单组策略时传 `--evidence-page-offset=1`。
 - 选择规则：按 `financebench_id` 排序，并跨 `question_reasoning` 轮询选取 30 题。
 
 ### RGB 中文数据
@@ -175,19 +180,39 @@ type RagEvalCase = {
 ```
 
 答案样本必须至少有一个 `relevantDocumentIds`。相关结果必须先匹配 `resourceId`
-或去除最终扩展名后的 `fileName`，再匹配 gold 页码或规范化 evidence 文本。
+或去除最终扩展名后的 `fileName`，再匹配 gold 页码**或** evidence 文本。
+
+evidence 文本匹配（`evals/src/evidence-match.ts`，报告里记为 `fuzzy-v1`）：
+
+1. 去掉标点空格、转小写后，evidence 是 chunk 的子串；
+2. 或 chunk 覆盖 evidence 至少 80% 的词（英文按词，中文按相邻两字；evidence 少于
+   5 个词时不用这一条，只认精确匹配）；
+3. 或 chunk 覆盖 evidence 中某一句（至少 8 个词）的 90%。
+
+只用第 1 条时，PDF 解析带来的换行、表格、页眉插入和切块边界会让正确的 chunk 被判成
+未命中。
 
 ## 指标口径
 
 - `Document recall@5`：前 5 个结果是否出现任一 gold 文档，不要求已命中具体证据；
 - `Gold-document coverage@5`：多文档题所需 gold 文档在前 5 个结果中的覆盖比例；
-- `Evidence Recall@5`：前 5 个结果是否至少命中一条具体 gold 证据，即原 `Recall@5`；
+- `Evidence hit rate@5 (Recall@5)`：前 5 个结果是否至少命中一条具体 gold 证据，按题记 0/1
+  后取平均。严格说是命中率（Hit@5）；“找到几条 ÷ 共几条”的比例版本是下面的
+  evidence coverage；
 - `Evidence coverage@5`：所有 gold evidence text（无文本时使用 gold page）的覆盖比例；
 - `Context precision@5`：前 5 个返回 chunk 中命中具体 gold 证据的比例；
 - `MRR`：首个相关结果排名的倒数；只以可回答样本为分母。
-- `NDCG@5`：前 5 个二元相关性排名的归一化折损累计增益；只以可回答样本为分母。
+- `NDCG@5`：前 5 个二元相关性排名的归一化折损累计增益；理想排序按
+  max(gold 证据数, 实际命中数) 个相关结果计算，漏掉的证据会拉低分数；只以可回答样本为分母。
 - `False-retrieval rate`：不可回答样本中返回任意结果的比例；只以不可回答样本为分母。
-- `Latency P50/P95`：所有 case 墙钟检索耗时的 nearest-rank 百分位。
+  不开阈值时它必然是 1。
+- `Latency P50/P95`：每个 case 的检索耗时（`--repeat` 次的中位数）的 nearest-rank 百分位。
+  case 少于 20 个时 P95 就是最慢的那一个，报告会给出提示。
+- `Latency by Stage`：embedding、向量、全文、rerank 各阶段的 P50/P95，用来定位慢在哪一步。
+- `Lexical branch empty / errors`：全文检索一路没有返回结果或报错的比例/次数。这一路
+  长期为空时，hybrid 实际上只是向量检索。
+- `Rerank Threshold Sweep`：远端 rerank、未开阈值的运行里，用每题 top-k 的 rerank 分数
+  回放不同阈值下的证据命中率和误检率，用来挑选 `RAG_MIN_RERANK_SCORE`。
 
 聚合或切片没有对应分母时，指标在 JSON 中为 `null`、Markdown 中为 `—`；例如纯
 answerable 切片不伪造 false-retrieval rate，纯 unanswerable 切片也不把 evidence recall
@@ -199,14 +224,13 @@ chunk/resource、文件、页码、内容预览、gold 相关性和各阶段分�
 任务和语料问题。JSON 和 Markdown
 还会记录 Git revision（有未提交修改时带 `-dirty`）、
 case set/corpus SHA-256、pipeline version、embedding model、远端 reranker 尝试及失败原因、
-实际使用过的 reranker 以及最小相关性阈值。当前检索未启用阈值，因此记录为
-`null`/`disabled`。
+实际使用过的 reranker、最小相关性阈值、evidence 匹配规则版本和每题计时次数。
 
 启用 `--answer-model` 时会额外生成 answer JSON 报告。引用 precision 衡量已生成引用中
 正确 gold 文档的比例，并对重复引用去重计功；引用 recall 衡量所需 gold 文档的覆盖。
-同一 judge 分别评分 faithfulness、与 `expectedAnswer` 的 correctness 和 completeness。
-当前 answer 与 judge 使用同一模型，报告以 `judgeIndependence: same-model` 明示其偏乐观
-风险。只有显式登记价格的模型才计算成本；当前 DeepSeek V4 Flash 按每百万 token
+judge 分别评分 faithfulness、与 `expectedAnswer` 的 correctness 和 completeness。
+不传 `--judge-model` 时 answer 与 judge 是同一模型，报告以
+`judgeIndependence: same-model` 明示其偏乐观风险；传入不同模型时记为 `independent`。只有显式登记价格的模型才计算成本；当前 DeepSeek V4 Flash 按每百万 token
 缓存命中输入 USD 0.0028、未命中输入 USD 0.14、输出 USD 0.28 估算，其他模型的
 `pricingUsdPerMillionTokens` 与 `estimatedCostUsd` 为 `null`，不会套用错误价格。文件固定写入
 `<dataset>-answer-latest.json`，同一数据集再次运行时覆盖上一份。
@@ -227,6 +251,20 @@ runner 使用 dataset/profile、strategy 和 rerank 模式生成固定的 `*-lat
 `rerankers` 记录实际执行结果，包括远端失败后的回退，而不是根据
 环境变量推测。不要把 quick 或 smoke 分数与 full 基线混为一组。
 
-检索日志中的 `[Lexical Search Error]` 表示 lexical 分支已回退为空结果；hybrid 仍可由
-vector 分支完成 case，因此报告的 `Errors` 可能仍为 0。出现该日志时不能把报告视为
-有效的 hybrid 基线，应先修复查询或数据库问题，再用相同 chat、profile 和策略重跑。
+lexical 分支报错时 hybrid 仍可由 vector 分支完成 case，因此报告的 `Errors` 可能仍为 0；
+报告会统计 `Lexical branch errors` 并给出警告。出现时不能把报告视为有效的 hybrid
+基线，应先修复查询或数据库问题，再用相同 chat、profile 和策略重跑。
+
+## 回归对比
+
+两份报告（同一 case set）对比，质量指标下降超过容差时以退出码 1 结束，可用于 CI：
+
+```bash
+pnpm eval:rag:compare -- \
+  --base=evals/results/project-scenarios-hybrid-rerank-latest.json \
+  --candidate=/tmp/new-report.json \
+  --tolerance=0.02
+```
+
+case set、语料或 evidence 匹配规则不同时会给出警告：分数变化可能来自数据或口径，
+而不是检索本身。延迟只展示、不参与判定，小样本单次延迟波动太大。

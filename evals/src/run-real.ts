@@ -13,6 +13,7 @@ import type { RetrievalStrategy } from "../../lib/rag/types";
 import projectProfile from "../profiles/project.json";
 import quickEnProfile from "../profiles/quick-en.json";
 import quickZhProfile from "../profiles/quick-zh.json";
+import { parseMinRerankScore, parsePositiveInteger } from "./options";
 import {
   hashFiles,
   hashPath,
@@ -35,6 +36,9 @@ type RetrievalRun = {
 
 type RealEvaluationConfig = {
   answerModel?: string;
+  judgeModel?: string;
+  minRerankScore: number | null;
+  repeat: number;
   dataset: DatasetOption;
   dryRun: boolean;
   ingestOnly: boolean;
@@ -109,6 +113,9 @@ export function parseRealEvaluationConfig(
     "--reuse-chat=",
     "--strategies=",
     "--answer-model=",
+    "--judge-model=",
+    "--repeat=",
+    "--min-rerank-score=",
   ];
   const unknown = options.find(
     (argument) =>
@@ -138,8 +145,19 @@ export function parseRealEvaluationConfig(
     throw new Error("--ingest-only cannot be combined with --reuse-chat");
   }
 
+  const answerModel = optionValue(options, "answer-model");
+  const judgeModel = optionValue(options, "judge-model");
+  if (judgeModel !== undefined && answerModel === undefined) {
+    throw new Error("--judge-model requires --answer-model");
+  }
+
   return {
-    answerModel: optionValue(options, "answer-model"),
+    answerModel,
+    judgeModel,
+    minRerankScore: parseMinRerankScore(
+      optionValue(options, "min-rerank-score")
+    ),
+    repeat: parsePositiveInteger(optionValue(options, "repeat"), "repeat") ?? 1,
     dataset,
     dryRun: options.includes("--dry-run"),
     ingestOnly,
@@ -252,22 +270,28 @@ const DATASET_DEFINITIONS: Record<
     casesPath: string;
     corpusPath: string;
     quickCaseIds: string[];
+    /** Shift gold pages to the parser's 1-based numbering. */
+    evidencePageOffset: number;
   }
 > = {
   en: {
     casesPath: "evals/data/normalized/financebench.jsonl",
     corpusPath: "evals/data/corpus/financebench",
     quickCaseIds: quickEnProfile.caseIds,
+    // FinanceBench evidence_page_num is zero-based; LlamaCloud pages start at 1
+    evidencePageOffset: 1,
   },
   zh: {
     casesPath: "evals/data/normalized/rgb-zh.jsonl",
     corpusPath: "evals/data/corpus/rgb-zh",
     quickCaseIds: quickZhProfile.caseIds,
+    evidencePageOffset: 0,
   },
   project: {
     casesPath: "evals/fixtures/project/cases.jsonl",
     corpusPath: "evals/fixtures/project/corpus",
     quickCaseIds: projectProfile.caseIds,
+    evidencePageOffset: 0,
   },
 };
 
@@ -625,6 +649,9 @@ export async function runRealEvaluation(
           strategy: retrievalRun.strategy,
           useRerank: retrievalRun.useRerank,
           k: 5,
+          repeat: config.repeat,
+          minRerankScore: config.minRerankScore,
+          evidencePageOffset: DATASET_DEFINITIONS[plan.key].evidencePageOffset,
         });
         errorCount += report.summary.errorCount;
         console.log(
@@ -651,6 +678,7 @@ export async function runRealEvaluation(
         }
         await runAnswerEvaluation({
           answerModel: config.answerModel,
+          judgeModel: config.judgeModel,
           cases: plan.cases,
           chatId: evaluationChatId,
           documentIds: documentIds as string[],

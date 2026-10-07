@@ -1,9 +1,12 @@
 import { lexicalSearch, similaritySearch } from "@/lib/db/queries";
+import { resolveMinRerankScore } from "./config";
 import { reciprocalRankFusion } from "./fusion";
+import { applyRelevanceThreshold } from "./relevance";
 import { rerankDocuments } from "./rerank";
 import type {
   LexicalSearchResult,
   RankedSearchResult,
+  RetrievalDiagnostics,
   RetrievalStrategy,
   RetrievedChunk,
   VectorSearchResult,
@@ -22,7 +25,22 @@ type HybridSearchInput = {
   lexicalLimit?: number;
   useRerank?: boolean;
   strategy?: RetrievalStrategy;
+  /** Overrides RAG_MIN_RERANK_SCORE; null disables the threshold. */
+  minRerankScore?: number | null;
+  diagnostics?: RetrievalDiagnostics;
 };
+
+async function timed<T>(
+  run: () => Promise<T>,
+  record: (milliseconds: number) => void
+): Promise<T> {
+  const startedAt = performance.now();
+  try {
+    return await run();
+  } finally {
+    record(performance.now() - startedAt);
+  }
+}
 
 function rankVectorResults(
   results: VectorSearchResult[]
@@ -54,6 +72,8 @@ export async function hybridSearch({
   lexicalLimit = 20,
   useRerank = true,
   strategy = "hybrid",
+  minRerankScore = resolveMinRerankScore(),
+  diagnostics = {},
 }: HybridSearchInput): Promise<RetrievedChunk[]> {
   if (!scope || scope.collectionIds.length === 0) {
     return [];
@@ -62,19 +82,38 @@ export async function hybridSearch({
     if (embedding === undefined) {
       throw new Error(`An embedding is required for ${strategy} retrieval`);
     }
-    return similaritySearch({
-      scope,
-      embedding,
-      documentIds,
-      limit: vectorLimit,
-    });
+    return timed(
+      () =>
+        similaritySearch({
+          scope,
+          embedding,
+          documentIds,
+          limit: vectorLimit,
+        }),
+      (milliseconds) => {
+        diagnostics.vectorMs = milliseconds;
+      }
+    );
   };
+  // A failing lexical branch must not fail the whole retrieval, but it is
+  // recorded so an evaluation cannot silently report vector-only results.
   const searchLexical = (): Promise<LexicalSearchResult[]> =>
-    lexicalSearch({
-      scope,
-      query,
-      documentIds,
-      limit: lexicalLimit,
+    timed(
+      () =>
+        lexicalSearch({
+          scope,
+          query,
+          documentIds,
+          limit: lexicalLimit,
+        }),
+      (milliseconds) => {
+        diagnostics.lexicalMs = milliseconds;
+      }
+    ).catch((error: unknown) => {
+      console.error("[Lexical Search Error]", error);
+      diagnostics.lexicalError =
+        error instanceof Error ? error.message : String(error);
+      return [];
     });
 
   let vectorResults: VectorSearchResult[] = [];
@@ -90,6 +129,12 @@ export async function hybridSearch({
     lexicalResults = await searchLexical();
   }
 
+  if (strategy !== "lexical") {
+    diagnostics.vectorCount = vectorResults.length;
+  }
+  if (strategy !== "vector") {
+    diagnostics.lexicalCount = lexicalResults.length;
+  }
   console.log(
     `[Retrieval] Strategy: ${strategy}, vector: ${vectorResults.length}, lexical: ${lexicalResults.length}`
   );
@@ -107,5 +152,19 @@ export async function hybridSearch({
     return candidates.slice(0, limit);
   }
 
-  return rerankDocuments({ query, documents: candidates, topK: limit });
+  const reranked = await timed(
+    () =>
+      rerankDocuments({
+        query,
+        documents: candidates,
+        topK: limit,
+        requireScores: minRerankScore !== null,
+      }),
+    (milliseconds) => {
+      diagnostics.rerankMs = milliseconds;
+    }
+  );
+  const relevant = applyRelevanceThreshold(reranked, minRerankScore);
+  diagnostics.thresholdDropped = reranked.length - relevant.length;
+  return relevant;
 }

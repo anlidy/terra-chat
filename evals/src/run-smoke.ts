@@ -4,6 +4,7 @@ import path from "node:path";
 import { z } from "zod";
 
 import { RAG_PIPELINE_VERSION } from "../../lib/rag/config";
+import { EVIDENCE_MATCHER } from "./evidence-match";
 import { evaluateRetrievalCase } from "./metrics";
 import { hashPath, resolveSourceRevision } from "./provenance";
 import {
@@ -77,6 +78,8 @@ async function main(): Promise<void> {
     rerankerAttempts: [],
     rerankers: ["fixture"],
     minRelevance: null,
+    evidenceMatcher: EVIDENCE_MATCHER,
+    repeat: 1,
   });
   const markdown = renderMarkdownReport(report);
   const resultsDirectory = path.resolve("evals/results");

@@ -4,10 +4,11 @@ import {
   insertDocumentResource,
   updateIngestionStatus,
 } from "@/lib/db/queries";
-import { chunkMarkdown } from "./chunk";
+import { chunkPages } from "./chunk";
 import { RAG_PIPELINE_VERSION } from "./config";
 import { embedTexts } from "./embed";
 import { parseDocument } from "./parse";
+import { buildSearchText } from "./search-text";
 
 /**
  * Ingest a document: create record immediately, process in background
@@ -101,14 +102,14 @@ export async function processDocumentResource({
       status: "parsing",
       progress: 10,
     });
-    const markdown = await parseDocument(buffer, fileName, fileType);
+    const pages = await parseDocument(buffer, fileName, fileType);
     stage = "chunking";
     await updateIngestionStatus({
       id: resourceId,
       status: "chunking",
       progress: 35,
     });
-    const chunks = chunkMarkdown(markdown);
+    const chunks = chunkPages(pages);
     console.log(
       `[ingest] Parsed ${fileName} into ${chunks.length} chunks in ${Date.now() - startedAt}ms (resource=${resourceId})`
     );
@@ -139,6 +140,7 @@ export async function processDocumentResource({
       chunks: chunks.map((chunk, index) => ({
         resourceId,
         content: chunk.content,
+        searchText: buildSearchText(chunk.content),
         embedding: embeddings[index],
         chunkIndex: index,
         pageNumber: chunk.pageNumber ?? null,

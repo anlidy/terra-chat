@@ -67,3 +67,9 @@ test("answer pricing is only reported for a known model", () => {
   assert.notEqual(resolveAnswerPricing("provider/deepseek-v4-flash"), null);
   assert.equal(resolveAnswerPricing("provider/unknown-model"), null);
 });
+
+test("answer reports flag a model that grades its own answers", async () => {
+  const { judgeIndependence } = await import("../src/answer-metrics");
+  assert.equal(judgeIndependence("p/model-a", "p/model-a"), "same-model");
+  assert.equal(judgeIndependence("p/model-a", "q/model-b"), "independent");
+});

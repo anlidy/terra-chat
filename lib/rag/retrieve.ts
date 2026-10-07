@@ -1,4 +1,8 @@
-import type { RetrievalStrategy, RetrievedChunk } from "./types";
+import type {
+  RetrievalDiagnostics,
+  RetrievalStrategy,
+  RetrievedChunk,
+} from "./types";
 
 export type DocumentRetrievalInput = {
   chatId?: string;
@@ -11,6 +15,8 @@ export type DocumentRetrievalInput = {
   limit?: number;
   strategy?: RetrievalStrategy;
   useRerank?: boolean;
+  minRerankScore?: number | null;
+  diagnostics?: RetrievalDiagnostics;
 };
 
 type SearchInput = DocumentRetrievalInput & {
@@ -37,7 +43,14 @@ export function createDocumentRetriever({
     }
 
     const strategy = input.strategy ?? "hybrid";
-    const embedding = strategy === "lexical" ? undefined : await embed(query);
+    let embedding: number[] | undefined;
+    if (strategy !== "lexical") {
+      const startedAt = performance.now();
+      embedding = await embed(query);
+      if (input.diagnostics) {
+        input.diagnostics.embedMs = performance.now() - startedAt;
+      }
+    }
     return search({ ...input, query, strategy, embedding });
   };
 }

@@ -180,3 +180,28 @@ test("percentile uses nearest-rank interpolation", () => {
   assert.equal(percentile([10, 20, 30, 40], 0.95), 40);
   assert.equal(percentile([], 0.95), 0);
 });
+
+test("ndcgAtK penalizes gold evidence that was never retrieved", () => {
+  assert.equal(ndcgAtK([true, false, false], 3), 1);
+  assert.ok(ndcgAtK([true, false, false], 3, 2) < 1);
+  assert.equal(ndcgAtK([true, true, false], 3, 2), 1);
+});
+
+test("multi-evidence cases lose NDCG when one passage is missing", () => {
+  const result = evaluateRetrievalCase({
+    evalCase: {
+      ...evalCase,
+      evidenceTexts: [
+        "submit within seven days",
+        "manager approval is required",
+      ],
+      evidencePages: [],
+    },
+    retrieved: [relevantChunk],
+    latencyMs: 1,
+    k: 5,
+  });
+  assert.equal(result.recallAtK, 1);
+  assert.equal(result.evidenceCoverageAtK, 0.5);
+  assert.ok((result.ndcgAtK ?? 1) < 1);
+});

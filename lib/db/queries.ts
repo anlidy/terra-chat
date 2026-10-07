@@ -1665,6 +1665,7 @@ export async function insertDocumentChunks({
   chunks: Array<{
     resourceId: string;
     content: string;
+    searchText: string;
     embedding: number[];
     chunkIndex: number;
     pageNumber?: number | null;
@@ -1677,6 +1678,38 @@ export async function insertDocumentChunks({
         .where(eq(documentChunk.resourceId, chunks[0]?.resourceId ?? ""));
       if (chunks.length > 0) {
         await tx.insert(documentChunk).values(chunks);
+      }
+    });
+  } catch (error) {
+    throw new ChatbotError("bad_request:database", error);
+  }
+}
+
+/**
+ * Chunks indexed before searchText existed; used by the backfill script.
+ */
+export async function getChunksMissingSearchText({ limit }: { limit: number }) {
+  try {
+    return await db
+      .select({ id: documentChunk.id, content: documentChunk.content })
+      .from(documentChunk)
+      .where(isNull(documentChunk.searchText))
+      .limit(limit);
+  } catch (error) {
+    throw new ChatbotError("bad_request:database", error);
+  }
+}
+
+export async function updateChunkSearchTexts(
+  rows: Array<{ id: string; searchText: string }>
+) {
+  try {
+    await db.transaction(async (tx) => {
+      for (const row of rows) {
+        await tx
+          .update(documentChunk)
+          .set({ searchText: row.searchText })
+          .where(eq(documentChunk.id, row.id));
       }
     });
   } catch (error) {
@@ -1735,9 +1768,11 @@ export async function similaritySearch({
 }
 
 /**
- * Lexical full-text search using PostgreSQL's ts_rank_cd.
- * Uses 'simple' configuration for multilingual support (Chinese + English)
- * Chinese queries are segmented with jieba for better recall
+ * Lexical full-text search using PostgreSQL's ts_rank_cd (not BM25).
+ * Chunks are indexed from their jieba-segmented searchText with the 'simple'
+ * configuration, and queries are segmented the same way (see search-text.ts).
+ * Errors are thrown so callers can record them; hybridSearch degrades to the
+ * vector branch when this fails.
  */
 export async function lexicalSearch({
   scope,
@@ -1750,19 +1785,21 @@ export async function lexicalSearch({
   documentIds?: string[];
   limit?: number;
 }) {
+  const tsQuery = buildTsQuery(query);
+  if (tsQuery.length === 0) {
+    return [];
+  }
   try {
-    const tsQuery = buildTsQuery(query);
-    if (tsQuery.length === 0) {
-      return [];
-    }
-    const lexicalRank = sql<number>`ts_rank_cd(to_tsvector('simple', ${documentChunk.content}), to_tsquery('simple', ${tsQuery}))`;
+    // Must match the expression of chunk_search_text_idx to use the index
+    const searchVector = sql`to_tsvector('simple', coalesce(${documentChunk.searchText}, ${documentChunk.content}))`;
+    const lexicalRank = sql<number>`ts_rank_cd(${searchVector}, to_tsquery('simple', ${tsQuery}))`;
 
     const conditions: SQL[] = [
       eq(documentResource.userId, scope.principalId),
       inArray(collectionResource.collectionId, scope.collectionIds),
       eq(collectionResource.isEnabled, true),
       eq(documentResource.status, "ready"),
-      sql`to_tsvector('simple', ${documentChunk.content}) @@ to_tsquery('simple', ${tsQuery})`,
+      sql`${searchVector} @@ to_tsquery('simple', ${tsQuery})`,
     ];
     if (documentIds && documentIds.length > 0) {
       conditions.push(inArray(documentResource.id, documentIds));
@@ -1791,8 +1828,6 @@ export async function lexicalSearch({
       .orderBy(sql`${lexicalRank} DESC`)
       .limit(limit);
   } catch (error) {
-    console.error("[Lexical Search Error]", error);
-    // Return empty array if query parsing fails
-    return [];
+    throw new ChatbotError("bad_request:database", error);
   }
 }

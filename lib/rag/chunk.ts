@@ -10,26 +10,13 @@ export interface ChunkWithMetadata {
 }
 
 /**
- * Extract page number from markdown content
- * LlamaCloud often includes page markers like "---\nPage 5\n---"
+ * Split one page (or a whole page-less document) into chunks. Every chunk
+ * inherits the page number of the page it came from.
  */
-function extractPageNumber(text: string): number | undefined {
-  // Pattern 1: "Page X" or "第X页"
-  const pageMatch = text.match(/(?:Page|第)\s*(\d+)(?:页)?/i);
-  if (pageMatch) {
-    return Number.parseInt(pageMatch[1], 10);
-  }
-
-  // Pattern 2: Markdown metadata "page: X"
-  const metaMatch = text.match(/^page:\s*(\d+)/im);
-  if (metaMatch) {
-    return Number.parseInt(metaMatch[1], 10);
-  }
-
-  return undefined;
-}
-
-export function chunkMarkdown(markdown: string): ChunkWithMetadata[] {
+export function chunkMarkdown(
+  markdown: string,
+  pageNumber?: number
+): ChunkWithMetadata[] {
   const nodes = parser.getNodesFromDocuments([
     new Document({ text: markdown }),
   ]);
@@ -37,7 +24,6 @@ export function chunkMarkdown(markdown: string): ChunkWithMetadata[] {
 
   for (const node of nodes) {
     const text = node.getText();
-    const pageNumber = extractPageNumber(text);
 
     if (text.length <= MAX_CHARS) {
       chunks.push({ content: text, pageNumber });
@@ -66,4 +52,15 @@ export function chunkMarkdown(markdown: string): ChunkWithMetadata[] {
   }
 
   return chunks.filter((c) => c.content.length > 0);
+}
+
+/**
+ * Chunk parsed pages separately so chunks never span two pages.
+ */
+export function chunkPages(
+  pages: Array<{ pageNumber: number | null; markdown: string }>
+): ChunkWithMetadata[] {
+  return pages.flatMap((page) =>
+    chunkMarkdown(page.markdown, page.pageNumber ?? undefined)
+  );
 }

@@ -14,6 +14,9 @@ const cases = [{ id: "case-a" }, { id: "case-b" }, { id: "case-c" }];
 test("real evaluation defaults to a quick bilingual hybrid run", () => {
   assert.deepEqual(parseRealEvaluationConfig([]), {
     answerModel: undefined,
+    judgeModel: undefined,
+    minRerankScore: null,
+    repeat: 1,
     dataset: "all",
     dryRun: false,
     ingestOnly: false,
@@ -44,6 +47,9 @@ test("real evaluation parses lifecycle flags and rejects unknown options", () =>
     ]),
     {
       answerModel: undefined,
+      judgeModel: undefined,
+      minRerankScore: null,
+      repeat: 1,
       dataset: "zh",
       dryRun: true,
       ingestOnly: false,
@@ -61,6 +67,9 @@ test("real evaluation parses lifecycle flags and rejects unknown options", () =>
     parseRealEvaluationConfig(["--ingest-only", "--dataset=en"]),
     {
       answerModel: undefined,
+      judgeModel: undefined,
+      minRerankScore: null,
+      repeat: 1,
       dataset: "en",
       dryRun: false,
       ingestOnly: true,
@@ -105,6 +114,23 @@ test("real evaluation parses lifecycle flags and rejects unknown options", () =>
     () => parseRealEvaluationConfig(["--strategies=keyword"]),
     /Unsupported real evaluation strategy/u
   );
+});
+
+test("real evaluation parses timing, threshold and judge options", () => {
+  const config = parseRealEvaluationConfig([
+    "--repeat=3",
+    "--min-rerank-score=0.35",
+    "--answer-model=p/answer",
+    "--judge-model=q/judge",
+  ]);
+  assert.equal(config.repeat, 3);
+  assert.equal(config.minRerankScore, 0.35);
+  assert.equal(config.judgeModel, "q/judge");
+  assert.throws(
+    () => parseRealEvaluationConfig(["--judge-model=q/judge"]),
+    /requires --answer-model/u
+  );
+  assert.throws(() => parseRealEvaluationConfig(["--repeat=0"]), /positive/u);
 });
 
 test("real evaluation expands the all strategy matrix", () => {

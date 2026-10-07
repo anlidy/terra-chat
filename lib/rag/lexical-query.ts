@@ -1,7 +1,6 @@
-import { cut } from "nodejieba";
+import { tokenizeQuery } from "./search-text";
 
-const CJK_RE = /[\u3400-\u4dbf\u4e00-\u9fff]/u;
-const TOKEN_RE = /\p{Script=Han}+|[\p{L}\p{N}]+/gu;
+const MAX_QUERY_TERMS = 32;
 
 function quoteLexeme(word: string): string {
   return `'${word.replaceAll("'", "''")}'`;
@@ -9,14 +8,14 @@ function quoteLexeme(word: string): string {
 
 /**
  * Build a PostgreSQL tsquery string from user input.
+ *
+ * Terms are OR-ed: a natural-language question almost never has every word in
+ * one chunk, so AND returned nothing for most real queries. Ranking with
+ * `ts_rank_cd` still puts chunks that match more terms first.
  */
 export function buildTsQuery(query: string): string {
-  const words = Array.from(
-    query.matchAll(TOKEN_RE),
-    ([token]) => token
-  ).flatMap((token) => (CJK_RE.test(token) ? cut(token) : [token]));
-
-  return words
-    .map((word) => `${quoteLexeme(word)}${CJK_RE.test(word) ? ":*" : ""}`)
-    .join(" & ");
+  return tokenizeQuery(query)
+    .slice(0, MAX_QUERY_TERMS)
+    .map(quoteLexeme)
+    .join(" | ");
 }

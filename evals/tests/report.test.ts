@@ -4,6 +4,7 @@ import test from "node:test";
 import type { RetrievalCaseResult } from "../src/metrics";
 import {
   buildRetrievalReport,
+  buildThresholdSweep,
   latestReportFileStem,
   renderMarkdownReport,
 } from "../src/report";
@@ -105,6 +106,8 @@ test("buildRetrievalReport keeps answerable and unanswerable denominators separa
     rerankerAttempts: [],
     rerankers: ["fixture"],
     minRelevance: null,
+    evidenceMatcher: "test-matcher",
+    repeat: 1,
   });
 
   assert.equal(report.summary.caseCount, 3);
@@ -148,6 +151,8 @@ test("renderMarkdownReport includes metrics and failed cases", () => {
     ],
     rerankers: ["fixture"],
     minRelevance: null,
+    evidenceMatcher: "test-matcher",
+    repeat: 1,
   });
   const markdown = renderMarkdownReport(report);
 
@@ -173,4 +178,106 @@ test("renderMarkdownReport includes metrics and failed cases", () => {
   assert.match(markdown, /wrong\.pdf#page=7/);
   assert.match(markdown, /vectorDistance=0\.4200/);
   assert.match(markdown, /false-retrieval/);
+});
+
+const scored = (
+  caseId: string,
+  answerable: boolean,
+  items: [number, boolean][]
+): RetrievalCaseResult => ({
+  ...results[0],
+  caseId,
+  answerable,
+  topResults: items.map(([rerankScore, relevant], index) => ({
+    rank: index + 1,
+    chunkId: `${caseId}-${index}`,
+    resourceId: "resource",
+    fileName: "doc.txt",
+    pageNumber: null,
+    contentPreview: "",
+    relevant,
+    reranker: "aliyun/qwen3-rerank" as const,
+    rerankScore,
+  })),
+});
+
+test("threshold sweep replays remote rerank scores", () => {
+  const sweep = buildThresholdSweep(
+    [
+      scored("answerable", true, [
+        [0.9, true],
+        [0.2, false],
+      ]),
+      scored("unanswerable", false, [[0.15, false]]),
+    ],
+    null
+  );
+  const at = (threshold: number) =>
+    sweep?.find((row) => row.threshold === threshold);
+
+  assert.equal(at(0)?.falseRetrievalRate, 1);
+  assert.equal(at(0.2)?.falseRetrievalRate, 0);
+  assert.equal(at(0.2)?.evidenceHitRate, 1);
+  assert.equal(at(0.9)?.evidenceHitRate, 1);
+  assert.equal(at(0.2)?.averageKeptChunks, 1);
+});
+
+test("threshold sweep is unavailable for heuristic scores or thresholded runs", () => {
+  const heuristic = {
+    ...results[1],
+    topResults: results[1].topResults.map((item) => ({
+      ...item,
+      reranker: "heuristic" as const,
+      rerankScore: 0.5,
+    })),
+  };
+  assert.equal(buildThresholdSweep([heuristic], null), null);
+  assert.equal(
+    buildThresholdSweep([scored("a", true, [[0.9, true]])], 0.3),
+    null
+  );
+});
+
+test("summary reports stage latency and an empty lexical branch", () => {
+  const report = buildRetrievalReport(
+    [
+      {
+        ...results[0],
+        diagnostics: { embedMs: 100, lexicalMs: 5, lexicalCount: 0 },
+      },
+      {
+        ...results[1],
+        diagnostics: {
+          embedMs: 300,
+          lexicalMs: 7,
+          lexicalCount: 3,
+          lexicalError: "boom",
+        },
+      },
+    ],
+    {
+      dataset: "smoke",
+      strategy: "hybrid",
+      k: 5,
+      sourceRevision: "abc",
+      caseSetHash: "c",
+      corpusHash: "d",
+      pipelineVersion: "v",
+      embeddingModel: null,
+      rerankerAttempts: [],
+      rerankers: ["disabled"],
+      minRelevance: null,
+      evidenceMatcher: "test-matcher",
+      repeat: 3,
+    }
+  );
+
+  assert.deepEqual(report.summary.stageLatencyMs.embed, { p50: 100, p95: 300 });
+  assert.equal(report.summary.stageLatencyMs.rerank, null);
+  assert.equal(report.summary.lexicalEmptyRate, 0.5);
+  assert.equal(report.summary.lexicalErrorCount, 1);
+  const markdown = renderMarkdownReport(report);
+  assert.match(markdown, /P95 is the slowest single case/u);
+  assert.match(markdown, /lexical branch failed on 1 cases/u);
+  assert.match(markdown, /Timed runs per case: 3/u);
 });

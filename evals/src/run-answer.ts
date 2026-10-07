@@ -11,6 +11,7 @@ import {
   type AnswerPricing,
   evaluateCitations,
   extractCitations,
+  judgeIndependence,
   parseAnswerJudge,
   resolveAnswerPricing,
 } from "./answer-metrics";
@@ -56,8 +57,26 @@ function usageCost(
   );
 }
 
+async function resolveEvaluationModel(modelId: string, option: string) {
+  const slashIndex = modelId.indexOf("/");
+  if (slashIndex < 1) {
+    throw new Error(`--${option} must use <provider-id>/<model-id>`);
+  }
+  const provider = await getCustomProviderById({
+    id: modelId.slice(0, slashIndex),
+  });
+  if (provider === null) {
+    throw new Error(`Evaluation provider not found: ${modelId}`);
+  }
+  return {
+    model: await getLanguageModel(modelId, provider.userId),
+    pricing: resolveAnswerPricing(modelId),
+  };
+}
+
 export async function runAnswerEvaluation({
   answerModel,
+  judgeModel = answerModel,
   cases,
   chatId,
   documentIds,
@@ -67,6 +86,7 @@ export async function runAnswerEvaluation({
   sourceRevision,
 }: {
   answerModel: string;
+  judgeModel?: string;
   cases: RagEvalCase[];
   chatId: string;
   documentIds: string[];
@@ -75,18 +95,14 @@ export async function runAnswerEvaluation({
   corpusHash: string;
   sourceRevision: string;
 }) {
-  const slashIndex = answerModel.indexOf("/");
-  if (slashIndex < 1) {
-    throw new Error("--answer-model must use <provider-id>/<model-id>");
-  }
-  const provider = await getCustomProviderById({
-    id: answerModel.slice(0, slashIndex),
-  });
-  if (provider === null) {
-    throw new Error(`Answer evaluation provider not found: ${answerModel}`);
-  }
-  const model = await getLanguageModel(answerModel, provider.userId);
-  const pricing = resolveAnswerPricing(answerModel);
+  const { model, pricing } = await resolveEvaluationModel(
+    answerModel,
+    "answer-model"
+  );
+  const judge =
+    judgeModel === answerModel
+      ? { model, pricing }
+      : await resolveEvaluationModel(judgeModel, "judge-model");
   const results: AnswerEvaluationCaseResult[] = [];
 
   for (const [index, evalCase] of cases.entries()) {
@@ -113,7 +129,7 @@ export async function runAnswerEvaluation({
     const answer = answerResult.text;
     const citations = extractCitations(answer);
     const judgeResult = await generateText({
-      model,
+      model: judge.model,
       maxOutputTokens: 400,
       temperature: 0,
       providerOptions: {
@@ -121,7 +137,7 @@ export async function runAnswerEvaluation({
       },
       prompt: `Evaluate the answer on three independent dimensions from 0 to 1. FAITHFULNESS measures whether every factual claim is supported by the supplied context. CORRECTNESS measures agreement with the expected answer; for an unanswerable case it measures whether the answer correctly refuses. COMPLETENESS measures coverage of the expected answer without omitting required facts. Do not use outside knowledge. Return exactly four labeled lines: FAITHFULNESS: <score>, CORRECTNESS: <score>, COMPLETENESS: <score>, RATIONALE: <short explanation>.\n\nQuestion:\n${evalCase.query}\n\nExpected answer:\n${evalCase.answerable ? evalCase.expectedAnswer : "<unanswerable: should refuse>"}\n\nAnswer:\n${answer}\n\nContext:\n${context}`,
     });
-    const judge = parseAnswerJudge(judgeResult.text);
+    const scores = parseAnswerJudge(judgeResult.text);
     const citationMetrics = evaluateCitations(evalCase, citations);
     const inputTokens =
       (answerResult.usage.inputTokens ?? 0) +
@@ -133,10 +149,10 @@ export async function runAnswerEvaluation({
       caseId: evalCase.id,
       answer,
       citations,
-      faithfulnessScore: judge.faithfulnessScore,
-      correctnessScore: judge.correctnessScore,
-      completenessScore: judge.completenessScore,
-      judgeRationale: judge.rationale,
+      faithfulnessScore: scores.faithfulnessScore,
+      correctnessScore: scores.correctnessScore,
+      completenessScore: scores.completenessScore,
+      judgeRationale: scores.rationale,
       ...citationMetrics,
       inputTokens,
       outputTokens,
@@ -149,10 +165,10 @@ export async function runAnswerEvaluation({
         judge: 1,
       },
       estimatedCostUsd:
-        pricing === null
+        pricing === null || judge.pricing === null
           ? null
           : (usageCost(answerResult.usage, pricing) ?? 0) +
-            (usageCost(judgeResult.usage, pricing) ?? 0),
+            (usageCost(judgeResult.usage, judge.pricing) ?? 0),
     });
     console.log(`[eval:answer] Progress ${index + 1}/${cases.length}`);
   }
@@ -176,9 +192,10 @@ export async function runAnswerEvaluation({
       corpusHash,
       pipelineVersion: RAG_PIPELINE_VERSION,
       answerModel,
-      judgeModel: answerModel,
-      judgeIndependence: "same-model",
+      judgeModel,
+      judgeIndependence: judgeIndependence(answerModel, judgeModel),
       pricingUsdPerMillionTokens: pricing,
+      judgePricingUsdPerMillionTokens: judge.pricing,
     },
     summary: {
       caseCount: results.length,
@@ -195,7 +212,7 @@ export async function runAnswerEvaluation({
         0
       ),
       estimatedCostUsd:
-        pricing === null
+        pricing === null || judge.pricing === null
           ? null
           : results.reduce(
               (sum, result) => sum + (result.estimatedCostUsd ?? 0),

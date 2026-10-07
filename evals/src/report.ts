@@ -1,4 +1,7 @@
-import type { RerankerAttempt } from "../../lib/rag/types";
+import type {
+  RerankerAttempt,
+  RetrievalDiagnostics,
+} from "../../lib/rag/types";
 import { percentile, type RetrievalCaseResult } from "./metrics";
 
 export type RetrievalReport = {
@@ -15,8 +18,12 @@ export type RetrievalReport = {
     rerankerAttempts: RerankerAttempt[];
     rerankers: string[];
     minRelevance: number | null;
+    evidenceMatcher: string;
+    /** Timed runs per case; latency is their median. */
+    repeat: number;
   };
   summary: RetrievalSummary;
+  thresholdSweep: ThresholdSweepRow[] | null;
   breakdowns: {
     languages: Record<string, RetrievalSummary>;
     categories: Record<string, RetrievalSummary>;
@@ -39,7 +46,31 @@ export type RetrievalSummary = {
   falseRetrievalRate: number | null;
   latencyP50Ms: number;
   latencyP95Ms: number;
+  stageLatencyMs: Record<StageName, { p50: number; p95: number } | null>;
+  /** Share of cases where the lexical branch ran but returned nothing. */
+  lexicalEmptyRate: number | null;
+  lexicalErrorCount: number;
 };
+
+type StageName = "embed" | "vector" | "lexical" | "rerank";
+
+const STAGE_FIELDS: Record<StageName, keyof RetrievalDiagnostics> = {
+  embed: "embedMs",
+  vector: "vectorMs",
+  lexical: "lexicalMs",
+  rerank: "rerankMs",
+};
+
+export type ThresholdSweepRow = {
+  threshold: number;
+  evidenceHitRate: number | null;
+  falseRetrievalRate: number | null;
+  averageKeptChunks: number;
+};
+
+export const SWEEP_THRESHOLDS = [
+  0, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9,
+] as const;
 
 export function latestReportFileStem(...parts: string[]): string {
   return `${parts.join("-")}-latest`;
@@ -58,6 +89,8 @@ type ReportOptions = {
   rerankerAttempts: RerankerAttempt[];
   rerankers: string[];
   minRelevance: number | null;
+  evidenceMatcher: string;
+  repeat: number;
 };
 
 function average(values: number[]): number | null {
@@ -91,6 +124,9 @@ function buildSummary(results: RetrievalCaseResult[]): RetrievalSummary {
     (result) => result.falseRetrieval
   ).length;
   const latencies = results.map((result) => result.latencyMs);
+  const lexicalRuns = results.filter(
+    (result) => result.diagnostics?.lexicalCount !== undefined
+  );
 
   return {
     caseCount: results.length,
@@ -114,7 +150,73 @@ function buildSummary(results: RetrievalCaseResult[]): RetrievalSummary {
       unanswerable.length === 0 ? null : falseRetrievals / unanswerable.length,
     latencyP50Ms: percentile(latencies, 0.5),
     latencyP95Ms: percentile(latencies, 0.95),
+    stageLatencyMs: Object.fromEntries(
+      Object.entries(STAGE_FIELDS).map(([stage, field]) => {
+        const values = results.flatMap((result) => {
+          const value = result.diagnostics?.[field];
+          return typeof value === "number" ? [value] : [];
+        });
+        return [
+          stage,
+          values.length === 0
+            ? null
+            : { p50: percentile(values, 0.5), p95: percentile(values, 0.95) },
+        ];
+      })
+    ) as RetrievalSummary["stageLatencyMs"],
+    lexicalEmptyRate:
+      lexicalRuns.length === 0
+        ? null
+        : lexicalRuns.filter((result) => result.diagnostics?.lexicalCount === 0)
+            .length / lexicalRuns.length,
+    lexicalErrorCount: results.filter(
+      (result) => result.diagnostics?.lexicalError !== undefined
+    ).length,
   };
+}
+
+/**
+ * Replay the top-k list of every case under candidate rerank thresholds.
+ * Only meaningful when the run used the remote reranker on every case and no
+ * threshold was applied during retrieval (otherwise low scores are missing).
+ */
+export function buildThresholdSweep(
+  results: RetrievalCaseResult[],
+  minRelevance: number | null
+): ThresholdSweepRow[] | null {
+  const scored = results.filter((result) => result.topResults.length > 0);
+  const remoteOnly =
+    scored.length > 0 &&
+    scored.every((result) =>
+      result.topResults.every(
+        (item) =>
+          item.reranker === "aliyun/qwen3-rerank" &&
+          item.rerankScore !== undefined
+      )
+    );
+  if (!remoteOnly || minRelevance !== null) {
+    return null;
+  }
+
+  const answerable = results.filter((result) => result.answerable);
+  const unanswerable = results.filter((result) => !result.answerable);
+  return SWEEP_THRESHOLDS.map((threshold) => {
+    const kept = (result: RetrievalCaseResult) =>
+      result.topResults.filter((item) => (item.rerankScore ?? 0) >= threshold);
+    return {
+      threshold,
+      evidenceHitRate: average(
+        answerable.map((result) =>
+          Number(kept(result).some((item) => item.relevant))
+        )
+      ),
+      falseRetrievalRate: average(
+        unanswerable.map((result) => Number(kept(result).length > 0))
+      ),
+      averageKeptChunks:
+        average(results.map((result) => kept(result).length)) ?? 0,
+    };
+  });
 }
 
 function buildBreakdown(
@@ -148,8 +250,11 @@ export function buildRetrievalReport(
       rerankerAttempts: options.rerankerAttempts,
       rerankers: options.rerankers,
       minRelevance: options.minRelevance,
+      evidenceMatcher: options.evidenceMatcher,
+      repeat: options.repeat,
     },
     summary: buildSummary(results),
+    thresholdSweep: buildThresholdSweep(results, options.minRelevance),
     breakdowns: {
       languages: buildBreakdown(results, "language"),
       categories: buildBreakdown(results, "category"),
@@ -168,7 +273,43 @@ function renderBreakdown(
         `| ${escapeTableCell(name)} | ${summary.caseCount} | ${formatMetric(summary.documentRecallAtK)} | ${formatMetric(summary.recallAtK)} | ${formatMetric(summary.evidenceCoverageAtK)} | ${formatMetric(summary.contextPrecisionAtK)} | ${formatMetric(summary.falseRetrievalRate)} | ${summary.latencyP95Ms.toFixed(2)} |`
     )
     .join("\n");
-  return `| Slice | Cases | Document recall@${k} | Evidence recall@${k} | Evidence coverage@${k} | Context precision@${k} | False-retrieval | P95 ms |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n${rows}`;
+  return `| Slice | Cases | Document recall@${k} | Evidence hit@${k} | Evidence coverage@${k} | Context precision@${k} | False-retrieval | P95 ms |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |\n${rows}`;
+}
+
+function renderSampleWarning(summary: RetrievalSummary): string {
+  const warnings = [
+    summary.caseCount < 20
+      ? `> ⚠️ ${summary.caseCount} cases: P95 is the slowest single case; compare latency across runs with care.`
+      : undefined,
+    summary.lexicalErrorCount > 0
+      ? `> ⚠️ The lexical branch failed on ${summary.lexicalErrorCount} cases; hybrid results fell back to vector only and are not a valid hybrid baseline.`
+      : undefined,
+  ].filter((warning) => warning !== undefined);
+  return warnings.length === 0 ? "" : `\n${warnings.join("\n")}\n`;
+}
+
+function renderStageLatency(summary: RetrievalSummary): string {
+  const rows = Object.entries(summary.stageLatencyMs)
+    .map(([stage, latency]) =>
+      latency === null
+        ? `| ${stage} | — | — |`
+        : `| ${stage} | ${latency.p50.toFixed(2)} | ${latency.p95.toFixed(2)} |`
+    )
+    .join("\n");
+  return `| Stage | P50 ms | P95 ms |\n| --- | ---: | ---: |\n${rows}`;
+}
+
+function renderThresholdSweep(rows: ThresholdSweepRow[] | null): string {
+  if (rows === null) {
+    return "Not available: requires the remote reranker on every case and no threshold during retrieval.";
+  }
+  const body = rows
+    .map(
+      (row) =>
+        `| ${row.threshold.toFixed(2)} | ${formatMetric(row.evidenceHitRate)} | ${formatMetric(row.falseRetrievalRate)} | ${row.averageKeptChunks.toFixed(2)} |`
+    )
+    .join("\n");
+  return `Pick the threshold that removes false retrievals with the smallest loss of evidence hits, then set RAG_MIN_RERANK_SCORE.\n\n| Min score | Evidence hit rate | False-retrieval rate | Avg chunks kept |\n| ---: | ---: | ---: | ---: |\n${body}`;
 }
 
 function formatMetric(value: number | null): string {
@@ -258,6 +399,8 @@ export function renderMarkdownReport(report: RetrievalReport): string {
 - Rerankers: ${metadata.rerankers.join(", ")}
 - Reranker attempts: ${formatRerankerAttempts(metadata.rerankerAttempts)}
 - Minimum relevance: ${metadata.minRelevance ?? "disabled"}
+- Evidence matcher: ${metadata.evidenceMatcher}
+- Timed runs per case: ${metadata.repeat} (latency = median)
 
 | Metric | Value |
 | --- | ---: |
@@ -267,7 +410,7 @@ export function renderMarkdownReport(report: RetrievalReport): string {
 | Errors | ${summary.errorCount} |
 | Document recall@${metadata.k} | ${formatMetric(summary.documentRecallAtK)} |
 | Gold-document coverage@${metadata.k} | ${formatMetric(summary.goldDocumentCoverageAtK)} |
-| Evidence Recall@${metadata.k} | ${formatMetric(summary.recallAtK)} |
+| Evidence hit rate@${metadata.k} (Recall@${metadata.k}) | ${formatMetric(summary.recallAtK)} |
 | Evidence coverage@${metadata.k} | ${formatMetric(summary.evidenceCoverageAtK)} |
 | Context precision@${metadata.k} | ${formatMetric(summary.contextPrecisionAtK)} |
 | MRR | ${formatMetric(summary.mrr)} |
@@ -275,6 +418,16 @@ export function renderMarkdownReport(report: RetrievalReport): string {
 | False-retrieval rate | ${formatMetric(summary.falseRetrievalRate)} |
 | Latency P50 (ms) | ${summary.latencyP50Ms.toFixed(2)} |
 | Latency P95 (ms) | ${summary.latencyP95Ms.toFixed(2)} |
+| Lexical branch empty | ${formatMetric(summary.lexicalEmptyRate)} |
+| Lexical branch errors | ${summary.lexicalErrorCount} |
+${renderSampleWarning(summary)}
+## Latency by Stage
+
+${renderStageLatency(summary)}
+
+## Rerank Threshold Sweep
+
+${renderThresholdSweep(report.thresholdSweep)}
 
 ## Breakdown by Language
 

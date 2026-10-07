@@ -178,8 +178,35 @@ test("retrieval runner parses explicit options", () => {
       strategy: "lexical",
       useRerank: false,
       k: 5,
+      repeat: undefined,
+      minRerankScore: null,
+      evidencePageOffset: 0,
     }
   );
+});
+
+test("retrieval runner parses timing, threshold and page options", () => {
+  const config = parseRetrievalRunConfig({
+    env: { EVAL_CHAT_ID: "chat-id" },
+    args: [
+      "--cases=evals/cases.jsonl",
+      "--corpus=evals/data/corpus",
+      "--repeat=3",
+      "--min-rerank-score=0.4",
+      "--evidence-page-offset=1",
+    ],
+  });
+  assert.equal(config.repeat, 3);
+  assert.equal(config.minRerankScore, 0.4);
+  assert.equal(config.evidencePageOffset, 1);
+  for (const bad of ["--repeat=0", "--min-rerank-score=2"]) {
+    assert.throws(() =>
+      parseRetrievalRunConfig({
+        env: { EVAL_CHAT_ID: "chat-id" },
+        args: ["--cases=c.jsonl", "--corpus=c", bad],
+      })
+    );
+  }
 });
 
 test("retrieval runner requires an explicit corpus path", () => {

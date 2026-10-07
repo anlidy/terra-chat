@@ -1,3 +1,4 @@
+import { tokenizeForOverlap } from "./search-text";
 import type { RerankerAttempt, RerankerName } from "./types";
 
 /**
@@ -21,10 +22,13 @@ export async function rerankDocuments<T extends RerankDocument>({
   query,
   documents,
   topK = 5,
+  requireScores = false,
 }: {
   query: string;
   documents: T[];
   topK?: number;
+  /** Score even when there are no more candidates than topK (thresholding). */
+  requireScores?: boolean;
 }): Promise<
   Array<
     T & {
@@ -34,7 +38,13 @@ export async function rerankDocuments<T extends RerankDocument>({
     }
   >
 > {
-  if (documents.length <= topK) {
+  if (documents.length === 0) {
+    return [];
+  }
+  const remoteConfigured = Boolean(
+    process.env.ALIYUN_RERANK_API_KEY && process.env.ALIYUN_RERANK_BASE_URL
+  );
+  if (documents.length <= topK && !(requireScores && remoteConfigured)) {
     return documents.slice(0, topK).map((document) => ({
       ...document,
       reranker: "identity" as const,
@@ -42,7 +52,7 @@ export async function rerankDocuments<T extends RerankDocument>({
     }));
   }
 
-  if (process.env.ALIYUN_RERANK_API_KEY && process.env.ALIYUN_RERANK_BASE_URL) {
+  if (remoteConfigured) {
     try {
       return await rerankWithQwen3({ query, documents, topK });
     } catch (error) {
@@ -180,16 +190,21 @@ function rerankWithHeuristic<T extends RerankDocument>({
   return results.slice(0, topK);
 }
 
-function calculateRelevanceScore(query: string, document: string): number {
-  const queryLower = query.toLowerCase();
-  const docLower = document.toLowerCase();
-
-  const queryWords = queryLower.split(/\s+/).filter((w) => w.length > 2);
-  const docWords = new Set(docLower.split(/\s+/));
+export function calculateRelevanceScore(
+  query: string,
+  document: string
+): number {
+  // Shared jieba tokenizer: whitespace splitting found no words in Chinese
+  const queryWords = [...new Set(tokenizeForOverlap(query))];
+  const docWords = new Set(tokenizeForOverlap(document));
   const overlap = queryWords.filter((w) => docWords.has(w)).length;
   const keywordScore = overlap / Math.max(queryWords.length, 1);
 
-  const phraseScore = docLower.includes(queryLower) ? 0.5 : 0;
+  const phraseScore = document
+    .toLowerCase()
+    .includes(query.trim().toLowerCase())
+    ? 0.5
+    : 0;
 
   const lengthPenalty = Math.min(1, 500 / document.length);
 

@@ -77,3 +77,11 @@ export function resolveAnswerPricing(
   const modelId = answerModel.slice(answerModel.indexOf("/") + 1);
   return modelId === "deepseek-v4-flash" ? DEEPSEEK_V4_FLASH_PRICING : null;
 }
+
+/**
+ * A model grading its own answers tends to be lenient, so a different judge
+ * model is preferred; the report records which setup was used.
+ */
+export function judgeIndependence(answerModel: string, judgeModel: string) {
+  return answerModel === judgeModel ? "same-model" : "independent";
+}

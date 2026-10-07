@@ -84,3 +84,17 @@ test("document retriever forwards project and chat collection scope", async () =
     query: "policy",
   });
 });
+
+test("document retriever records embedding time when diagnostics are requested", async () => {
+  const diagnostics: { embedMs?: number } = {};
+  const retrieve = createDocumentRetriever({
+    embed: () => Promise.resolve([0.1]),
+    search: (input) => {
+      assert.equal(input.diagnostics, diagnostics);
+      return Promise.resolve([chunk]);
+    },
+  });
+
+  await retrieve({ chatId: "chat", query: "policy", diagnostics });
+  assert.equal(typeof diagnostics.embedMs, "number");
+});

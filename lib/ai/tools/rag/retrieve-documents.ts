@@ -92,6 +92,14 @@ Examples:
       console.log(
         `[RAG Tool] Retrieved ${chunks.length} chunks for query: ${query}`
       );
+      if (chunks.length === 0) {
+        // Every candidate fell below the relevance threshold
+        return {
+          message:
+            "No sufficiently relevant content was found in the documents for this query. Tell the user the documents do not cover it instead of guessing.",
+          chunks: [],
+        };
+      }
       return chunks.map((c) => ({
         chunkId: c.chunkId,
         resourceId: c.resourceId,

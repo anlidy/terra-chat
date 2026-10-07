@@ -1,3 +1,5 @@
+import type { RetrievalDiagnostics } from "../../lib/rag/types";
+import { matchesEvidence } from "./evidence-match";
 import type { EvalRetrievedChunk, RagEvalCase } from "./schema";
 
 export type RetrievalCaseResult = {
@@ -14,7 +16,10 @@ export type RetrievalCaseResult = {
   mrr: number | null;
   ndcgAtK: number | null;
   falseRetrieval: boolean;
+  /** Median of the timed runs. */
   latencyMs: number;
+  latencyRunsMs?: number[];
+  diagnostics?: RetrievalDiagnostics;
   retrievedCount: number;
   relevantRanks: number[];
   topResults: Array<{
@@ -38,10 +43,6 @@ export type RetrievalCaseResult = {
 function contentPreview(content: string): string {
   const compact = content.replaceAll(/\s+/gu, " ").trim();
   return compact.length > 160 ? `${compact.slice(0, 160)}…` : compact;
-}
-
-export function normalizeEvidenceText(value: string): string {
-  return value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 }
 
 function fileNameWithoutExtension(fileName: string): string {
@@ -78,9 +79,8 @@ export function isRelevant(
   const pageMatches =
     chunk.pageNumber !== null &&
     evalCase.evidencePages.includes(chunk.pageNumber);
-  const normalizedContent = normalizeEvidenceText(chunk.content);
   const evidenceMatches = evalCase.evidenceTexts.some((evidence) =>
-    normalizedContent.includes(normalizeEvidenceText(evidence))
+    matchesEvidence(chunk.content, evidence)
   );
 
   return pageMatches || evidenceMatches;
@@ -108,12 +108,9 @@ function evidenceCoverage(
     matchesGoldDocument(evalCase, chunk)
   );
   if (evalCase.evidenceTexts.length > 0) {
-    const matched = evalCase.evidenceTexts.filter((evidence) => {
-      const normalizedEvidence = normalizeEvidenceText(evidence);
-      return goldChunks.some((chunk) =>
-        normalizeEvidenceText(chunk.content).includes(normalizedEvidence)
-      );
-    }).length;
+    const matched = evalCase.evidenceTexts.filter((evidence) =>
+      goldChunks.some((chunk) => matchesEvidence(chunk.content, evidence))
+    ).length;
     return matched / evalCase.evidenceTexts.length;
   }
   if (evalCase.evidencePages.length > 0) {
@@ -140,7 +137,17 @@ function discountedCumulativeGain(relevance: boolean[]): number {
   );
 }
 
-export function ndcgAtK(relevance: boolean[], k: number): number {
+/**
+ * NDCG@k with binary relevance. The ideal ranking places
+ * max(goldCount, hits found) relevant items first, so missing gold evidence
+ * lowers the score; without goldCount only the order of the hits found is
+ * judged, which overstates quality.
+ */
+export function ndcgAtK(
+  relevance: boolean[],
+  k: number,
+  goldCount = 0
+): number {
   const topK = relevance.slice(0, k);
   const relevantCount = topK.filter(Boolean).length;
 
@@ -148,11 +155,24 @@ export function ndcgAtK(relevance: boolean[], k: number): number {
     return 0;
   }
 
-  const ideal = Array.from(
-    { length: topK.length },
-    (_, index) => index < relevantCount
-  );
+  const idealCount = Math.min(k, Math.max(goldCount, relevantCount));
+  const ideal = Array.from({ length: idealCount }, () => true);
   return discountedCumulativeGain(topK) / discountedCumulativeGain(ideal);
+}
+
+/** How many distinct relevant items an ideal top-k should contain. */
+function goldEvidenceCount(evalCase: RagEvalCase): number {
+  if (evalCase.evidenceTexts.length > 0) {
+    return evalCase.evidenceTexts.length;
+  }
+  if (evalCase.evidencePages.length > 0) {
+    return new Set(evalCase.evidencePages).size;
+  }
+  return new Set(evalCase.relevantDocumentIds).size;
+}
+
+export function median(values: number[]): number {
+  return percentile(values, 0.5);
 }
 
 export function percentile(values: number[], probability: number): number {
@@ -232,7 +252,9 @@ export function evaluateRetrievalCase({
       : null,
     recallAtK: evalCase.answerable ? Number(relevance.some(Boolean)) : null,
     mrr: evalCase.answerable ? reciprocalRank(relevance) : null,
-    ndcgAtK: evalCase.answerable ? ndcgAtK(relevance, k) : null,
+    ndcgAtK: evalCase.answerable
+      ? ndcgAtK(relevance, k, goldEvidenceCount(evalCase))
+      : null,
     falseRetrieval: !evalCase.answerable && retrieved.length > 0,
     latencyMs,
     retrievedCount: retrieved.length,

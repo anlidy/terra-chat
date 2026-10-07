@@ -24,6 +24,8 @@
     "eval:rag:retrieval": "tsx --conditions=react-server evals/src/run-retrieval.ts",
     "eval:rag:real": "NODE_USE_ENV_PROXY=1 tsx --conditions=react-server evals/src/run-real.ts",
     "eval:rag:ingest": "NODE_USE_ENV_PROXY=1 tsx --conditions=react-server evals/src/run-real.ts --ingest-only",
+    "rag:backfill-search-text": "tsx --conditions=react-server scripts/backfill-search-text.ts",
+    "eval:rag:compare": "tsx evals/src/compare-reports.ts",
     "eval:rag:full": "NODE_USE_ENV_PROXY=1 tsx --conditions=react-server evals/src/run-real.ts --profile=full --dataset=all --strategies=all",
     "prepare": "husky"
   },
