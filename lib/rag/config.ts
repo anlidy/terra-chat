@@ -1,5 +1,5 @@
-// v2: per-page parsing with page numbers, jieba-segmented searchText
-export const RAG_PIPELINE_VERSION = "chat-rag-v2";
+// v3: page-aware chunks with portable jieba-wasm search tokens
+export const RAG_PIPELINE_VERSION = "chat-rag-v3";
 export const RAG_EMBEDDING_MODEL = "embedding-3";
 export const RAG_EMBEDDING_DIMENSIONS = 1024;
 

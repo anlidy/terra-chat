@@ -37,7 +37,7 @@ test.describe("Chat API Integration", () => {
               ? input.href
               : input.url;
 
-        if (!url.endsWith("/api/chat")) {
+        if (!url.endsWith("/api/reader")) {
           return originalFetch(input, init);
         }
 
@@ -73,7 +73,7 @@ test.describe("Chat API Integration", () => {
 
 test.describe("Chat Error Handling", () => {
   test("handles API error gracefully", async ({ chatPage, page }) => {
-    await page.route("**/api/chat", async (route) => {
+    await page.route("**/api/reader", async (route) => {
       await route.fulfill({
         status: 500,
         contentType: "application/json",

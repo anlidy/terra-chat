@@ -2,12 +2,9 @@ import { withBotId } from "botid/next/config";
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  serverExternalPackages: ["nodejieba", "undici"],
+  serverExternalPackages: ["jieba-wasm", "undici"],
   outputFileTracingIncludes: {
-    "/api/**": [
-      "./node_modules/nodejieba/submodules/cppjieba/dict/*",
-      "./node_modules/nodejieba/build/Release/nodejieba.node",
-    ],
+    "/api/**": ["./node_modules/jieba-wasm/pkg/nodejs/jieba_rs_wasm_bg.wasm"],
   },
   cacheComponents: true,
   partialPrefetching: false,

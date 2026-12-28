@@ -30,6 +30,8 @@ RAG_TEST_POSTGRES_URL=postgres://127.0.0.1:5432/terra_test \
 node --import tsx --conditions=react-server evals/integration/retrieval-postgres.test.ts
 ```
 
+测试会检查服务端的 `inet_server_addr()`。Docker 网桥映射的端口可能只在客户端是回环地址。GitHub Actions 让容器使用 runner 的网络，并限制 PostgreSQL 只在 `127.0.0.1:55432` 上监听。
+
 测试覆盖项目和会话同时引用一份文档、权限过滤、无向量文本、单路和双路 SQL 故障。
 取消测试从第二个连接确认慢查询已开始，再分别验证主动取消和 8 秒超时，最后用原连接复查检索。
 断开连接时 PostgreSQL 自动清除临时数据。此测试不随 `pnpm test:unit` 执行。
