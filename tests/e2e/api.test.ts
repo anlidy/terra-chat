@@ -22,8 +22,18 @@ test.describe("Chat API Integration", () => {
     chatPage,
     page,
   }) => {
-    await chatPage.sendUserMessage("Test redirect");
+    await chatPage.sendUserMessage("向量检索超时了怎么办？");
     await expect(page).toHaveURL(CHAT_URL_REGEX, { timeout: 10_000 });
+    // A client-side URL change happens before the server has saved the turn.
+    await expect(page.getByTestId("message-assistant")).toContainText(
+      "全文检索"
+    );
+    await expect(chatPage.getSendButton()).toBeVisible();
+    await page.reload();
+    await expect(page).toHaveURL(CHAT_URL_REGEX);
+    await expect(page.getByTestId("message-assistant")).toContainText(
+      "全文检索"
+    );
   });
 
   test("shows stop button during generation", async ({ chatPage, page }) => {
@@ -94,14 +104,13 @@ test.describe("Suggested Actions", () => {
   test("suggested actions are clickable", async ({ chatPage, page }) => {
     await chatPage.goto();
 
-    const suggestions = page.locator(
-      "[data-testid='suggested-actions'] button"
+    await page
+      .getByRole("main")
+      .getByRole("button", { name: /向量检索超时了怎么办/ })
+      .click();
+    await expect(page).toHaveURL(CHAT_URL_REGEX, { timeout: 10_000 });
+    await expect(page.getByTestId("message-assistant")).toContainText(
+      "全文检索"
     );
-    const count = await suggestions.count();
-
-    if (count > 0) {
-      await suggestions.first().click();
-      await expect(page).toHaveURL(CHAT_URL_REGEX, { timeout: 10_000 });
-    }
   });
 });

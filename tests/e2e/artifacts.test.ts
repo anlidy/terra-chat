@@ -79,7 +79,11 @@ async function installArtifactStream(
           );
         }
 
+        let pendingWrite: number | undefined;
         const stream = new ReadableStream<Uint8Array>({
+          cancel() {
+            window.clearTimeout(pendingWrite);
+          },
           start(controller) {
             let index = 0;
             const writeNext = () => {
@@ -93,7 +97,7 @@ async function installArtifactStream(
                 encoder.encode(`data: ${JSON.stringify(event)}\n\n`)
               );
               index += 1;
-              window.setTimeout(writeNext, delay);
+              pendingWrite = window.setTimeout(writeNext, delay);
             };
             writeNext();
           },

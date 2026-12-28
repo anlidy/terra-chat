@@ -1,4 +1,5 @@
 import type { ChatModel } from "../../lib/ai/models";
+import { readerModel } from "../../lib/ai/reader-mode";
 
 export const MOCK_MODELS: ChatModel[] = [
   {
@@ -25,6 +26,13 @@ export const MOCK_MODELS: ChatModel[] = [
     provider: "OpenAI",
     description: "Flagship model",
   },
+  // The settings endpoint always appends the built-in reader.
+  readerModel,
 ];
 
-export const MOCK_PROVIDERS = ["Anthropic", "Google", "OpenAI"] as const;
+export const MOCK_PROVIDERS = [
+  "Anthropic",
+  "Google",
+  "OpenAI",
+  readerModel.provider,
+] as const;

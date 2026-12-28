@@ -1,44 +1,53 @@
-import { expect, test } from "@playwright/test";
-import { MOCK_MODELS, MOCK_PROVIDERS } from "../mocks/models";
+import { expect, type Page, test } from "@playwright/test";
+import { MOCK_PROVIDERS } from "../mocks/models";
 import { mockModelsAPI, mockModelsAPIEmpty } from "../mocks/routes";
+
+function selector(page: Page) {
+  return page.getByRole("main").getByTestId("model-selector-trigger");
+}
 
 test.describe("Model Selector", () => {
   test.describe("with models configured", () => {
     test.beforeEach(async ({ page }) => {
       await mockModelsAPI(page);
+      const models = page.waitForResponse("**/api/settings/models");
       await page.goto("/");
-      await page.waitForSelector("[data-testid='model-selector-trigger']");
+      expect((await models).ok()).toBe(true);
     });
 
     test("displays the model selector trigger", async ({ page }) => {
-      const trigger = page.getByTestId("model-selector-trigger").first();
+      const trigger = selector(page);
       await expect(trigger).toBeVisible();
     });
 
-    test("trigger shows selected model name", async ({ page }) => {
-      const trigger = page.getByTestId("model-selector-trigger").first();
-      const text = await trigger.textContent();
-      const matchesAnyModel =
-        MOCK_MODELS.some((m) => text?.includes(m.name)) ||
-        text?.includes("选择模型");
-      expect(matchesAnyModel).toBeTruthy();
+    test("loading choices preserves the guest's selected reader", async ({
+      page,
+    }) => {
+      await selector(page).click();
+      const dialog = page.getByRole("dialog", { name: "选择模型" });
+      await expect(dialog.getByText("Claude Sonnet")).toBeVisible();
+      await expect(dialog.getByText("资料直查")).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(selector(page)).toHaveText("资料直查");
     });
 
     test("opens dialog with search input on click", async ({ page }) => {
-      await page.getByTestId("model-selector-trigger").first().click();
+      await selector(page).click();
       await expect(page.getByPlaceholder("搜索模型")).toBeVisible();
     });
 
     test("shows provider groups", async ({ page }) => {
-      await page.getByTestId("model-selector-trigger").first().click();
+      await selector(page).click();
 
       for (const provider of MOCK_PROVIDERS) {
-        await expect(page.getByText(provider).first()).toBeVisible();
+        await expect(
+          page.getByRole("dialog").getByText(provider, { exact: true })
+        ).toBeVisible();
       }
     });
 
     test("can search and filter models", async ({ page }) => {
-      await page.getByTestId("model-selector-trigger").first().click();
+      await selector(page).click();
       await page.getByPlaceholder("搜索模型").fill("Claude");
 
       await expect(page.getByText("Claude Haiku").first()).toBeVisible();
@@ -47,18 +56,16 @@ test.describe("Model Selector", () => {
     });
 
     test("can select a different model", async ({ page }) => {
-      await page.getByTestId("model-selector-trigger").first().click();
+      await selector(page).click();
       await page.getByText("Claude Haiku").first().click();
 
       await expect(page.getByPlaceholder("搜索模型")).not.toBeVisible();
 
-      await expect(
-        page.getByTestId("model-selector-trigger").first()
-      ).toContainText("Claude Haiku");
+      await expect(selector(page)).toContainText("Claude Haiku");
     });
 
     test("closes dialog on Escape", async ({ page }) => {
-      await page.getByTestId("model-selector-trigger").first().click();
+      await selector(page).click();
       await expect(page.getByPlaceholder("搜索模型")).toBeVisible();
 
       await page.keyboard.press("Escape");
@@ -67,20 +74,20 @@ test.describe("Model Selector", () => {
     });
   });
 
-  test.describe("with no models configured", () => {
+  test.describe("when the endpoint returns an empty list", () => {
     test.beforeEach(async ({ page }) => {
       await mockModelsAPIEmpty(page);
       await page.goto("/");
-      await page.waitForSelector("[data-testid='model-selector-trigger']");
+      await expect(selector(page)).toHaveText("连接模型");
     });
 
     test("shows configure provider prompt", async ({ page }) => {
-      const trigger = page.getByTestId("model-selector-trigger").first();
+      const trigger = selector(page);
       await expect(trigger).toContainText("连接模型");
     });
 
     test("navigates to provider settings on click", async ({ page }) => {
-      const trigger = page.getByTestId("model-selector-trigger").first();
+      const trigger = selector(page);
       await trigger.click();
       await page.waitForURL("**/settings/providers");
       expect(page.url()).toContain("/settings/providers");
