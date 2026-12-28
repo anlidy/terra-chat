@@ -1,28 +1,25 @@
 # RAG 检索评测
 
-> **状态** Active · **范围** 检索、排序和答案评测 · **最后核验** 2026-12-28
+> **状态** 维护中 · **范围** 检索、排序和答案评测 · **最后核验** 2026-12-28
 
-`evals/` 提供无需外部服务的 smoke 验证、针对真实聊天文档语料的可重复检索基准，
-以及显式启用的端到端答案评测。检索指标始终使用确定性 gold evidence；LLM judge
-只用于可选的答案 faithfulness、correctness 和 completeness，不作为检索主指标。
+评测分开看三个问题。找到了正确的文档吗？返回的段落里有证据吗？资料里没有答案时，检索还会返回多少无关内容？
+
+检索结果按预先标注的文档、页码和原文判定。只有显式开启[答案评测](#答案评测)后，才会请求模型生成回答，再由评分模型检查证据是否充分、结论是否正确、要点是否完整。
 
 ## 快速开始
 
-离线验证指标、fixture 和报告生成：
+在仓库根目录运行下面两条命令，用固定样本验证指标计算和报告生成。整个过程不依赖数据库和外部模型。
 
 ```bash
 pnpm test:unit
 pnpm eval:rag:smoke
 ```
 
-smoke 报告固定写入 `evals/results/smoke-latest.json` 和
-`evals/results/smoke-latest.md`。生成的报告被 Git 忽略。
+报告写入 `evals/results/smoke-latest.json` 和 `evals/results/smoke-latest.md`。生成的报告不会提交到 Git。想先看看如何选阈值，可以直接读[一组 20 题的历史回放](#离线回放重排阈值)。
 
 ## 可选的本地 PostgreSQL 集成测试
 
-准备一个已启用 pgvector 的本机测试库。测试在独立进程中使用临时表和合成向量，不需要应用表、
-迁移或模型密钥。测试库名称须与连接串中的库名完全一致，只允许 `127.0.0.1`，不接受 URL
-查询参数。未设置 `RAG_TEST_POSTGRES_URL` 时直接跳过，不会使用应用的 `POSTGRES_URL`。
+准备一个启用了 pgvector 的本机测试库。测试在独立进程中使用临时表和合成向量，无需应用表、迁移或模型密钥。连接地址只允许 `127.0.0.1`，不能带查询参数，库名必须与 `RAG_TEST_DB` 完全一致。未设置 `RAG_TEST_POSTGRES_URL` 时直接跳过，不会读取应用的 `POSTGRES_URL`。
 
 ```bash
 RAG_TEST_DB=terra_test \
@@ -30,160 +27,142 @@ RAG_TEST_POSTGRES_URL=postgres://127.0.0.1:5432/terra_test \
 node --import tsx --conditions=react-server evals/integration/retrieval-postgres.test.ts
 ```
 
-测试会检查服务端的 `inet_server_addr()`。Docker 网桥映射的端口可能只在客户端是回环地址。GitHub Actions 让容器使用 runner 的网络，并限制 PostgreSQL 只在 `127.0.0.1:55432` 上监听。
+测试还会用 `inet_server_addr()` 检查数据库服务端的地址。通过 Docker 网桥转发端口时，客户端看到的是回环地址，服务端看到的可能是网桥地址。为此，[持续集成工作流](../.github/workflows/playwright.yml)让容器共用宿主机网络，并将 PostgreSQL 的监听地址限制在 `127.0.0.1:55432`。
 
-测试覆盖项目和会话同时引用一份文档、权限过滤、无向量文本、单路和双路 SQL 故障。
-取消测试从第二个连接确认慢查询已开始，再分别验证主动取消和 8 秒超时，最后用原连接复查检索。
-断开连接时 PostgreSQL 自动清除临时数据。此测试不随 `pnpm test:unit` 执行。
+测试覆盖项目和对话同时引用一份文档、权限过滤、无向量文本、单路及双路查询失败。取消测试先用第二个连接确认慢查询已启动，再分别验证主动取消和 8 秒超时，最后用原连接复查检索。断开连接后 PostgreSQL 自动清除临时表。`pnpm test:unit` 不会执行这组测试。
 
 ## 分层真实评测
 
-`.env.local` 配置 `POSTGRES_URL`、`LLAMA_CLOUD_API_KEY`、`ZHIPU_API_KEY`、
-`ALIYUN_RERANK_API_KEY` 和 `ALIYUN_RERANK_BASE_URL` 后运行：
+先运行预检，查看题目、文档数量和待执行的检索组合。`--dry-run` 不连接数据库，也不下载语料或调用外部接口。
+
+```bash
+pnpm eval:rag:real -- --dry-run
+pnpm eval:rag:full -- --dry-run
+```
+
+样本按[固定清单](profiles/)选取，便于在不同版本间复现。项目场景在两组中相同，含中英文各 5 题。
+
+| 数据集 | 快速评测 | 完整评测 |
+| --- | --- | --- |
+| FinanceBench 英文财报 | 5 题，4 份 PDF | 35 题，22 份 PDF |
+| RGB 中文问答 | 5 题，25 份文本 | 30 题，125 份文本 |
+| 项目场景 | 10 题，4 份文本 | 10 题，4 份文本 |
+| 合计 | 20 题，33 份文档 | 75 题，151 份文档 |
+
+完整评测包含英文 40 题、中文 35 题。三类语料共用应用自己的分片、向量化、写库和检索流程。TXT 在本地解码，PDF、DOCX、XLSX 和 PPTX 由 LlamaCloud 解析。
+
+### 运行前的准备
+
+**真实评测会执行数据库迁移，并可能产生外部服务费用。** 请先在 `.env.local` 中核对以下配置。
+
+| 配置 | 何时需要 |
+| --- | --- |
+| `POSTGRES_URL` | 真实评测使用的独立测试库 |
+| `ZHIPU_API_KEY` | 导入文档或运行含向量检索的策略 |
+| `LLAMA_CLOUD_API_KEY` | 导入英文财报时用于解析 PDF |
+| `ALIYUN_RERANK_API_KEY`、`ALIYUN_RERANK_BASE_URL` | 使用百炼远程重排时需同时配置 |
+
+日常开发可以只跑快速评测，默认使用混合检索，关闭重排。
 
 ```bash
 pnpm eval:rag:real
 ```
 
-默认命令运行适合日常开发的 `quick` profile：英文 FinanceBench 固定选择 5 个 case 和
-4 份 PDF，中文 RGB 固定选择 5 个 case 及其 25 个正负例文本，项目场景固定选择 10 个
-中英文 case 和 4 份 TXT；默认只运行 hybrid、不启用 rerank。profile 清单位于
-`evals/profiles/`，选择是确定性的，不会随机漂移。报告保留在
-`evals/results/`；临时 chat、resource、chunk 和用户会在成功或失败后自动清理。
-每个 dataset/profile、strategy 和 rerank 组合固定写入
-`<dataset>-<strategy>-latest.json` 与 `<dataset>-<strategy>-latest.md`，再次运行同一组合会
-覆盖上一份报告，不会按时间戳累积文件。
-
-发布前或定时任务运行完整中英文语料和四策略矩阵：
+完整评测会在三个数据集上分别运行向量检索、全文检索、混合检索、混合检索加重排，共 12 组。
 
 ```bash
 pnpm eval:rag:full
 ```
 
-full 英文集包含 35 个 case 和 22 份 PDF；full 中文集包含 30 个 case：15 个事实题、
-10 个需要两组证据的信息整合题、5 个 corpus-unanswerable 题，共 125 份正负例文本。
-加上 project 中英各 5 题，full 的语言分布为 40 EN / 35 ZH。TXT 在本地解码，
-PDF/DOCX/XLSX/PPTX 才调用 LlamaCloud；三类语料仍共用生产切块、Embedding、写库和
-检索流程。
+报告保存在 `evals/results/`。文件名由数据集、样本范围、检索策略和重排开关决定，以 `-latest.json` 或 `-latest.md` 结尾。同一组合重复运行会覆盖旧报告，做回归对比前请先复制一份。
 
-真实解析、Embedding 和可选远端 rerank 会产生外部 API 调用。正式执行前可做不连接
-数据库、不调用外部 API 的预检：
+### 常用参数
 
-```bash
-pnpm eval:rag:real -- --dry-run
-```
+- `--profile` 选择 `quick`（默认）或 `full`，决定样本范围。
+- `--dataset` 可选 `en`、`zh`、`project`，默认 `all` 表示全部数据集。
+- `--strategies` 支持 `vector`、`lexical`、`hybrid` 和 `hybrid-rerank`。多个值用逗号分隔，传 `all` 运行四种策略，默认只运行 `hybrid`。
+- `--refresh` 重新获取上游问题和语料，跳过本地已有且非空的 PDF。
+- `--repeat=<n>` 指定每题计时次数，默认为 1。每组评测开始前会先做一次不计时的预热查询。
+- `--min-rerank-score=<0-1>` 在检索时过滤低分片段。若要比较不同阈值，请先省略这个参数，保留完整的重排分数。
+- `--answer-model=<provider-id>/<model-id>` 开启[答案评测](#答案评测)。可再用 `--judge-model=<provider-id>/<model-id>` 指定独立评分模型。
 
-可选参数：
+### 复用已导入的文档
 
-- `--profile=quick|full`：默认 `quick`；full 使用完整数据集；
-- `--dataset=en|zh|project|all`：默认 `all`；分别选择 FinanceBench、RGB 中文、项目场景或全部；
-- `--strategies=vector,lexical,hybrid,hybrid-rerank|all`：默认 `hybrid`；
-- `--refresh`：重新拉取上游 cases 和语料，已存在的非空 PDF 不重复下载；
-- `--keep-data`：运行结束后保留新建的临时用户和 chat；
-- `--ingest-only`：只摄取并保留数据，日志会输出可复用的 chat ID；
-- `--reuse-chat=<uuid>`：跳过解析和 Embedding，复用已 ready 的评测 chat。
-- `--answer-model=<provider-id>/<model-id>`：用当前账号已配置的模型生成回答并打分，同时统计答案正确性、完整性、忠实度、引用、token、外部调用和已知模型价格下的成本。
-- `--judge-model=<provider-id>/<model-id>`：用另一个模型当裁判；不传时与 answer 模型相同，报告标为 `same-model`。
-- `--repeat=<n>`：每个 case 计时 n 次，延迟取中位数（默认 1）。每组运行前都会先跑一次不计时的预热查询。
-- `--min-rerank-score=<0-1>`：检索时启用相关度阈值。做阈值标定时**不要**传，报告会给出阈值扫描表。
-
-摄取与策略评测可以分开，避免每次策略调整都重新解析文档：
+调整检索策略时，可以先用 `--ingest-only` 只导入文档，保留生成的评测对话，再用 `--reuse-chat` 指定该对话。这样无需反复解析文档和生成文档向量。两个参数不能同时使用。
 
 ```bash
-# 首次摄取；也可追加 --profile=full --dataset=all
+# 首次导入。如需完整语料，可在命令后追加 -- --profile=full --dataset=all
 pnpm eval:rag:ingest
 
-# 使用上一条日志输出的 chat ID，只运行需要比较的策略
+# 将上一条命令打印的对话编号粘贴到提示符后
+read -r -p '评测对话编号 ' EVAL_CHAT_ID
 pnpm eval:rag:real -- \
-  --reuse-chat=<uuid> \
+  --reuse-chat="${EVAL_CHAT_ID:?请先填写评测对话编号}" \
   --profile=quick \
   --dataset=all \
   --strategies=vector,lexical,hybrid
 ```
 
-复用 chat 时，runner 会确认所选文档均为 ready，并将检索限制到当前 profile 的
-resource ID；因此 full chat 可以安全运行 quick profile，不会把 full 的额外文档混入
-quick 结果。resource 还记录文件内容、pipeline version 和 Embedding 配置指纹；任何一项
-变化都会拒绝复用，避免旧向量被标记为当前 corpus。case set 和 corpus hash 也只基于
-当前选择计算。
+复用时，程序逐份检查文档的就绪状态和文件指纹。文件内容、处理版本或向量配置有变化，就会拒绝复用。检索只在本次选定的文档编号内进行，题集和语料的哈希值也只按本次选中的内容计算。因此可以在导入了完整语料的对话里跑快速评测。
 
-摄取日志会按文档显示解析、Embedding 批次、写库和总耗时。Embedding-3 按官方上限
-每批最多提交 64 个 chunk，并对网络错误、HTTP 408/429 和 5xx 做最多 3 次有限重试；
-认证或请求参数错误会立即失败。失败日志包含当前评测阶段、文件名、resource ID、批次和
-底层网络错误码，便于区分连接故障、API 拒绝与写库故障。
+默认情况下，无论运行成功还是失败，程序都会尝试清理新建的临时用户、对话、文档和片段。`--keep-data` 和 `--ingest-only` 会保留数据。复用的对话也不会自动删除。进程被强制终止时可能来不及清理，可按标题前缀 `RAG evaluation` 查找临时对话，确认不再需要后再手动清理对应的测试数据。
 
-`eval:rag:real` 会启用 Node 的环境代理支持；设置了 `HTTP_PROXY`、`HTTPS_PROXY` 或
-`NO_PROXY` 时，外部解析、Embedding、rerank 和数据下载请求会遵循这些变量。
+### 排查导入和重排问题
 
-未同时配置 `ALIYUN_RERANK_API_KEY` 和 `ALIYUN_RERANK_BASE_URL`，或远端调用失败时，
-rerank 策略仍会运行；报告会同时记录 `aliyun/qwen3-rerank` 的尝试状态、失败原因和
-最终使用的 `heuristic` reranker。命令中断或进程被强制终止时，`finally` 清理无法得到保证；临时
-chat 标题以 `RAG evaluation` 开头，便于定位。复用 chat 和 `--ingest-only` 创建的数据
-不会自动删除，需要在不再使用时手工删除对应 chat/用户。
+- 每份文档的日志分别记录解析、向量化批次、写库和总耗时。`embedding-3` 每批最多提交 64 个片段。遇到网络异常、HTTP 408、429 或 5xx 时，每批[最多请求 3 次](../lib/rag/embed.ts)，含首次请求。认证和参数错误直接失败。日志包含执行阶段、文件名、资源编号、批次和底层网络错误码。
+- `pnpm eval:rag:real` 启用 Node.js 环境代理。下载语料、解析、向量化和远程重排请求会读取 `HTTP_PROXY`、`HTTPS_PROXY` 及 `NO_PROXY`。
+- 未配置百炼或远程调用失败时，程序可以改用本地排序。报告中的 `rerankers` 记录实际使用的方式，包括按规则排序的 `heuristic` 和保留原序的 `identity`。若尝试过远程调用，`rerankerAttempts` 会记录 `aliyun/qwen3-rerank` 的执行结果和失败原因。
 
 ## 手工运行单组策略
 
-仅需补齐本地公开数据时可以运行：
+如果只需要补齐本地公开数据，可以运行以下命令。安装依赖、单元测试和离线样本评测都不会触发下载。
 
 ```bash
 pnpm eval:rag:download
 ```
 
-下载不会由安装、单元测试或 smoke 命令触发。产物位于被忽略的 `evals/data/`：
-
-- 30 个 FinanceBench 可回答样本；
-- 从未下载对应语料的后续文档派生 5 个不可回答样本；
-- 15 个 RGB 中文事实样本和 10 个信息整合样本，每题保留 2 个正例和 3 个负例段落；
-- 从未摄取其证据的后续 RGB 问题派生 5 个中文不可回答样本；
-- 所选 FinanceBench PDF 与 RGB 文本语料。
-
-也可以将下载的评测语料手工上传到同一个聊天并等待处理完成，然后运行单组真实检索：
+下载的问题、财报和中文文本放在 Git 忽略的 `evals/data/` 目录中。以 FinanceBench 为例，将对应的 PDF 全部上传到同一个专用对话并等待处理完成。在 Bash 里运行以下命令，按提示填入对话编号。
 
 ```bash
-EVAL_CHAT_ID=<uuid> pnpm eval:rag:retrieval -- \
+read -r -p '评测对话编号 ' EVAL_CHAT_ID
+export EVAL_CHAT_ID
+pnpm eval:rag:retrieval -- \
   --cases=evals/data/normalized/financebench.jsonl \
   --corpus=evals/data/corpus/financebench \
+  --evidence-page-offset=1 \
   --strategy=hybrid \
   --rerank=true
 ```
 
-`EVAL_CHAT_ID`、`--cases` 或 `--corpus` 缺失时命令会失败，不会退回 smoke
-fixture。`--corpus` 必须指向本次实际上传的完整语料文件或目录；runner 会基于相对
-文件名和内容计算稳定 SHA-256。单个样本检索失败会写入该 case 的 `error`，其余样本
-继续执行。
+缺少 `EVAL_CHAT_ID`、`--cases` 或 `--corpus` 时命令会失败。`--corpus` 必须指向实际上传的完整文件或目录，程序按相对文件名和内容计算 SHA-256。单题检索失败时，程序把原因写入该题的 `error` 字段，然后继续处理下一题。
 
 ## 数据来源与使用限制
 
-### FinanceBench
+<a id="financebench" name="financebench"></a>
 
-- 上游：[Patronus AI FinanceBench](https://github.com/patronus-ai/financebench)
-- 使用其公开的 150-case 样本和文档清单。
-- 上游仓库未发布明确的仓库级 license；使用或再分发前应核对上游条款，并保留
-  来源与归属链接。
-- `evidence_page_num` 在规范化数据里按上游值原样保留（**零基页码**）；LlamaCloud
-  返回的页码从 1 开始，所以真实评测对英文集设置 `evidencePageOffset: 1`，在比较时
-  加一。手工运行单组策略时传 `--evidence-page-offset=1`。
-- 选择规则：按 `financebench_id` 排序，并跨 `question_reasoning` 轮询选取 30 题。
+### 英文财报
+
+[FinanceBench](https://github.com/patronus-ai/financebench) 公开样本包含 150 题和相应文档清单。程序按 `financebench_id` 排序，在不同的 `question_reasoning` 类型间轮流选取 30 题。另选 5 题作为无答案样本，不下载提供答案的财报。使用或再分发前请核对上游条款，保留来源和归属链接。
+
+原始的 `evidence_page_num` 从 0 开始，LlamaCloud 解析结果从 1 开始。题目文件保留原始页码，真实评测在比较时自动加 1。手工评测英文财报时需要传入 `--evidence-page-offset=1`。
 
 ### RGB 中文数据
 
-- 上游：[Retrieval-Augmented Generation Benchmark (RGB)](https://github.com/chen700564/RGB)
-- 许可：CC BY-NC-SA 4.0；仅限非商业使用，要求署名并以相同方式共享。
-- 事实题从 `zh_refine.json` 按数字 `id` 取前 15 题；信息整合题从 `zh_int.json`
-  取前 10 题并各保留两组证据；再从 `zh_refine.json` 的后续问题派生 5 个不可回答
-  样本，但不把这些问题的 source passage 加入 corpus。
+[RGB 中文问答](https://github.com/chen700564/RGB) 使用 CC BY-NC-SA 4.0 许可，使用时请遵守署名、非商业使用和相同方式共享的要求。
 
-### Project scenarios
+按数字编号从 `zh_refine.json` 选前 15 道事实题，从 `zh_int.json` 选前 10 道需要整合两组证据的题。每题保留 2 段正例和 3 段负例。再从 `zh_refine.json` 的后续问题中选取 5 道无答案题，不导入相应的证据段落。
 
-- 语料和 cases 位于 `evals/fixtures/project/`，随代码版本管理，不依赖外部下载。
-- 10 个中英文 case 覆盖事实、摘要、多文档比较、不可回答、Markdown 表格和 slide 结构内容。
-- 语料使用 TXT 以复用本地确定性解析；这里只验证表格/幻灯片内容形态，不代表已验证真实 XLSX/PPTX 解析或页码、sheet、slide metadata。
+<a id="project-scenarios" name="project-scenarios"></a>
 
-更精确的 URL 和选择说明记录在 `evals/datasets/*.manifest.json`。
+### 项目场景
+
+[项目样本](fixtures/project/)随代码一起维护，无需下载。10 道中英文问题涵盖事实查找、摘要、多文档比较、无答案问题、Markdown 表格和幻灯片内容。样本用 TXT 保存，其结果只能反映文本内容的检索效果。实际 XLSX、PPTX 的解析、页码和工作表定位需另外验证。
+
+外部数据源地址和选择规则见[数据集清单](datasets/)。
 
 ## 规范化格式
 
-问题文件使用 JSONL，每行结构为：
+题目使用 JSONL 格式，每行一个对象。[数据校验规则](src/schema.ts)要求题目编号唯一。可回答的问题还必须给出至少一个相关文档编号。
 
 ```typescript
 type RagEvalCase = {
@@ -199,66 +178,57 @@ type RagEvalCase = {
 };
 ```
 
-答案样本必须至少有一个 `relevantDocumentIds`。相关结果必须先匹配 `resourceId`
-或去除最终扩展名后的 `fileName`，再匹配 gold 页码**或** evidence 文本。
+判断片段是否相关时，先看 `resourceId` 或去掉最后一个扩展名的 `fileName` 是否匹配标注文档。来自正确文档的片段，还要匹配标注页码或证据文本。
 
-evidence 文本匹配（`evals/src/evidence-match.ts`，报告里记为 `fuzzy-v1`）：
+PDF 解析后可能多出换行和表头，原文也可能被分到两个片段中。[文本匹配规则](src/evidence-match.ts)保留三种命中方式，满足任意一条即可。报告记录的规则版本是 `fuzzy-v1`。
 
-1. 去掉标点空格、转小写后，evidence 是 chunk 的子串；
-2. 或 chunk 覆盖 evidence 至少 80% 的词（英文按词，中文按相邻两字；evidence 少于
-   5 个词时不用这一条，只认精确匹配）；
-3. 或 chunk 覆盖 evidence 中某一句（至少 8 个词）的 90%。
-
-只用第 1 条时，PDF 解析带来的换行、表格、页眉插入和切块边界会让正确的 chunk 被判成
-未命中。
+1. 去掉标点和空格、统一大小写后，片段包含完整的证据文本。
+2. 证据文本至少有 5 个词，片段覆盖其中至少 80%。英文按单词计算，中文按相邻两个汉字计算。
+3. 证据中的某一句至少有 8 个词，片段覆盖这一句至少 90% 的词。
 
 ## 指标口径
 
-- `Document recall@5`：前 5 个结果是否出现任一 gold 文档，不要求已命中具体证据；
-- `Gold-document coverage@5`：多文档题所需 gold 文档在前 5 个结果中的覆盖比例；
-- `Evidence hit rate@5 (Recall@5)`：前 5 个结果是否至少命中一条具体 gold 证据，按题记 0/1
-  后取平均。严格说是命中率（Hit@5）；“找到几条 ÷ 共几条”的比例版本是下面的
-  evidence coverage；
-- `Evidence coverage@5`：所有 gold evidence text（无文本时使用 gold page）的覆盖比例；
-- `Context precision@5`：前 5 个返回 chunk 中命中具体 gold 证据的比例；
-- `MRR`：首个相关结果排名的倒数；只以可回答样本为分母。
-- `NDCG@5`：前 5 个二元相关性排名的归一化折损累计增益；理想排序按
-  max(gold 证据数, 实际命中数) 个相关结果计算，漏掉的证据会拉低分数；只以可回答样本为分母。
-- `False-retrieval rate`：不可回答样本中返回任意结果的比例；只以不可回答样本为分母。
-  不开阈值时它必然是 1。
-- `Latency P50/P95`：每个 case 的检索耗时（`--repeat` 次的中位数）的 nearest-rank 百分位。
-  case 少于 20 个时 P95 就是最慢的那一个，报告会给出提示。
-- `Latency by Stage`：embedding、向量、全文、rerank 各阶段的 P50/P95，用来定位慢在哪一步。
-- `Lexical branch empty` 记录首次计时检索中全文分支成功执行但返回空结果的比例。
-- `Vector branch errors`、`Lexical branch errors`、`Reranker errors` 分别按题统计向量分支、
-  全文分支和远端重排失败次数。向量分支包含查询向量化错误。
-- `Rerank Threshold Sweep`：远端 rerank、未开阈值的运行里，用每题 top-k 的 rerank 分数
-  回放不同阈值下的证据命中率和误检率，用来挑选 `RAG_MIN_RERANK_SCORE`。
+假设一道题需要两份文档，各有一段证据。前 5 条结果只找到第一份文档里的证据，这道题就算命中，但证据覆盖率只有 50%。看多文档题时，两个数字要一起看。
 
-聚合或切片没有对应分母时，指标在 JSON 中为 `null`、Markdown 中为 `—`；例如纯
-answerable 切片不伪造 false-retrieval rate，纯 unanswerable 切片也不把 evidence recall
-显示成 0。
+下表对应 [JSON 报告](src/report.ts)的 `summary` 字段。前七项只统计可答题，误检率只统计无答案题。
 
-JSON 报告保留每个 case 的语言、题型、相关排名、召回数量、耗时、错误，以及 top-k 的
-chunk/resource、文件、页码、内容预览、gold 相关性和各阶段分数。Markdown 失败表
-直接列出 top-k 文件位置与分数，并按 language/category 输出切片表，便于区分语言、
-任务和语料问题。JSON 和 Markdown
-还会记录 Git revision（有未提交修改时带 `-dirty`）、
-case set/corpus SHA-256、pipeline version、embedding model、远端 reranker 尝试及失败原因、
-实际使用过的 reranker、最小相关性阈值、evidence 匹配规则版本和每题计时次数。
+| 指标 | 计算方式 | 报告字段 |
+| --- | --- | --- |
+| 文档命中率 | 前 5 条中出现任一标注文档的题目占比 | `documentRecallAtK` |
+| 文档覆盖率 | 前 5 条中找到的必需文档数除以所需文档总数，按题取平均 | `goldDocumentCoverageAtK` |
+| 证据命中率 | 前 5 条中至少出现一条标注证据的题目占比，每题只记 0 或 1 | `recallAtK` |
+| 证据覆盖率 | 每题命中的证据文本占全部标注文本的比例，未标注文本时按页码计算 | `evidenceCoverageAtK` |
+| 上下文精确率 | 前 5 条实际返回的片段中，命中证据的比例。空结果记 0 | `contextPrecisionAtK` |
+| 平均倒数排名（MRR） | 首条相关结果的排名取倒数，未命中记 0，再按题取平均 | `mrr` |
+| 归一化折损累计增益（NDCG） | 越靠前的相关结果权重越高。理想排序取标注证据数和实际命中数中的较大值，上限为 5 | `ndcgAtK` |
+| 误检率 | 无答案题里，仍返回至少一个片段的题目占比 | `falseRetrievalRate` |
 
-启用 `--answer-model` 时会额外生成 answer JSON 报告。引用 precision 衡量已生成引用中
-正确 gold 文档的比例，并对重复引用去重计功；引用 recall 衡量所需 gold 文档的覆盖。
-judge 分别评分 faithfulness、与 `expectedAnswer` 的 correctness 和 completeness。
-不传 `--judge-model` 时 answer 与 judge 是同一模型，报告以
-`judgeIndependence: same-model` 明示其偏乐观风险；传入不同模型时记为 `independent`。只有显式登记价格的模型才计算成本；当前 DeepSeek V4 Flash 按每百万 token
-缓存命中输入 USD 0.0028、未命中输入 USD 0.14、输出 USD 0.28 估算，其他模型的
-`pricingUsdPerMillionTokens` 与 `estimatedCostUsd` 为 `null`，不会套用错误价格。文件固定写入
-`<dataset>-answer-latest.json`，同一数据集再次运行时覆盖上一份。
+如果某组题目没有对应的分母，JSON 记为 `null`，Markdown 显示为 `—`。例如，一组全是可答题的样本没有误检率。
+
+### 耗时和故障
+
+- 总耗时先按题取多次检索的中位数，再将各题耗时从小到大排序，按题数乘以百分位向上取整确定名次。样本不足 20 题时，P95 就是最慢的一题。
+- `stageLatencyMs` 分别记录向量化、向量查询、全文查询和重排的 P50、P95。
+- `lexicalEmptyRate` 统计首次计时检索中全文查询成功但结果为空的比例。`vectorErrorCount`、`lexicalErrorCount`、`rerankErrorCount` 分别记录向量、全文和远程重排出错的题数。向量错误包括查询向量化失败。
+- 在未设置阈值的远程重排评测中，`thresholdSweep` 用每道题的重排分数[回放不同阈值](#离线回放重排阈值)，统计证据命中率和误检率。
+
+JSON 保留每道题的语言、题型、相关排名、召回数量、耗时和错误，还会记录各片段的资源编号、文件名、页码、原文预览、相关性和各阶段得分。Markdown 按语言和题型汇总，失败表列出返回片段的文件位置和分数。
+
+两种报告都记录 Git 提交号（有未提交修改时带 `-dirty`）、题集和语料的 SHA-256、处理版本、向量模型、实际重排方式、远程调用及失败原因、相关度阈值、证据匹配规则和每题计时次数。
+
+## 答案评测
+
+传入 `--answer-model` 后，程序根据已有的服务商和模型配置生成回答。评分模型分别检查事实是否有原文依据、结论是否与 `expectedAnswer` 一致、回答是否遗漏要点。对于无答案题，还要检查模型能否正确拒答。
+
+- **引用**　引用精确率用正确引用的不同文档数除以引用总次数。重复引用同一文档只算一次命中。引用召回率衡量覆盖了多少份必需文档。
+- **评分模型**　省略 `--judge-model` 时默认由同一模型评分，可能偏乐观。`judgeIndependence` 会记为 `same-model`，使用不同模型时则为 `independent`。
+- **用量**　报告统计输入输出用量及外部请求次数。只有回答和评分模型都具备价格配置时才会计算 `estimatedCostUsd`，否则该值为 `null`。仓库的[估算参数](src/answer-metrics.ts)目前只覆盖 DeepSeek V4 Flash。按每百万词元计算，缓存命中输入、未命中输入、输出分别取 0.0028、0.14、0.28 美元。实际费用以服务商账单为准。
+
+答案报告写入 `evals/results/<dataset>-answer-latest.json`。同一数据集再次运行会覆盖旧报告。
 
 ## 离线回放重排阈值
 
-先用同一代码版本、相同检索配置和判定规则，生成未设置 `RAG_MIN_RERANK_SCORE` 的远程重排报告。再在仓库根目录执行下面的命令。回放只读本地 JSON 文件，无需访问模型。
+用同一代码版本、检索配置和判定规则，生成未经过阈值过滤的远程重排报告。可以在快速评测时指定 `--strategies=hybrid-rerank`，不要传 `--min-rerank-score`。已有报告时，在仓库根目录执行以下命令即可。回放仅读取本地 JSON 文件，无需请求模型。
 
 ```bash
 pnpm eval:rag:replay \
@@ -267,9 +237,9 @@ pnpm eval:rag:replay \
   evals/results/project-scenarios-hybrid-rerank-latest.json
 ```
 
-脚本拒绝重复数据集、配置不一致、检索降级、缺少分数或已经过滤过的报告。各数据集先逐题合并，再分别计算可答题命中和无答案题误检，避免直接平均不同规模的命中率。
+脚本会拒绝重复数据集、配置不一致、检索降级、缺少重排分数或已经过滤过的报告。程序先合并所有题目，再分别计算可答题的命中率和无答案题的误检率，以免直接平均不同规模数据集的百分比。
 
-**历史示例**　2026-10-07 的 FinanceBench 5 题、RGB 中文 5 题、项目场景 10 题，Top 5，使用 Qwen3 远程重排。下表按保存的相关性标记回放，原始问题和文档片段留在本地。旧报告来自当时的未提交工作树，新版本重新取数可能不同。
+**历史示例**　2026-10-07 的评测包含 5 道英文财报题、5 道 RGB 中文题和 10 道项目场景题。每题取 Qwen3 远程重排后的前 5 个结果。下表按当时保存的相关性标记回放，原始问题和文档片段保留在本地。这组报告来自当时有未提交改动的代码版本，重新运行可能得到不同结果。
 
 | 最低分 | 保留片段 | 其中相关 | 至少一次命中的可答题 | 仍有返回的无答案题 |
 | ---: | ---: | ---: | ---: | ---: |
@@ -278,38 +248,38 @@ pnpm eval:rag:replay \
 | 0.5 | 39 | 21 | 14/17 | 0/3 |
 | 0.6 | 26 | 19 | 13/17 | 0/3 |
 
-0.5 过滤了 61 段，其中 1 段相关。0.6 又漏掉了 1 道题。样本中只有 3 道无答案题，应用保持默认不设阈值。保留片段数不能直接换算为 token 费用、回答准确率或线上耗时。
+阈值为 0.5 时，共过滤 61 段，其中 1 段相关，仍有 14 道可答题至少命中一条证据。阈值升到 0.6 后又漏掉 1 道题。样本里只有 3 道无答案题，应用仍然默认关闭阈值。片段数量的变化无法直接换算成模型费用、回答准确率或线上耗时。
 
 ## 策略对比
 
-对同一个 `EVAL_CHAT_ID` 和 cases 文件分别运行：
+已经按[手工运行单组策略](#手工运行单组策略)导出 `EVAL_CHAT_ID` 后，可以在同一个 Bash 终端里固定财报题集、语料和页码偏移，分别运行四种组合。
 
 ```bash
-EVAL_CHAT_ID=<uuid> pnpm eval:rag:retrieval -- --cases=evals/data/normalized/financebench.jsonl --corpus=evals/data/corpus/financebench --strategy=vector --rerank=false
-EVAL_CHAT_ID=<uuid> pnpm eval:rag:retrieval -- --cases=evals/data/normalized/financebench.jsonl --corpus=evals/data/corpus/financebench --strategy=lexical --rerank=false
-EVAL_CHAT_ID=<uuid> pnpm eval:rag:retrieval -- --cases=evals/data/normalized/financebench.jsonl --corpus=evals/data/corpus/financebench --strategy=hybrid --rerank=false
-EVAL_CHAT_ID=<uuid> pnpm eval:rag:retrieval -- --cases=evals/data/normalized/financebench.jsonl --corpus=evals/data/corpus/financebench --strategy=hybrid --rerank=true
+: "${EVAL_CHAT_ID:?请先设置评测对话编号}"
+financebench_args=(
+  --cases=evals/data/normalized/financebench.jsonl
+  --corpus=evals/data/corpus/financebench
+  --evidence-page-offset=1
+)
+pnpm eval:rag:retrieval -- "${financebench_args[@]}" --strategy=vector --rerank=false
+pnpm eval:rag:retrieval -- "${financebench_args[@]}" --strategy=lexical --rerank=false
+pnpm eval:rag:retrieval -- "${financebench_args[@]}" --strategy=hybrid --rerank=false
+pnpm eval:rag:retrieval -- "${financebench_args[@]}" --strategy=hybrid --rerank=true
 ```
 
-runner 使用 dataset/profile、strategy 和 rerank 模式生成固定的 `*-latest` 文件名，
-因此中英文与各策略报告相互独立，同一组合的新报告覆盖旧报告。比较时以 JSON 为机器可读基线；报告中的
-`rerankers` 记录实际执行结果，包括远端失败后的回退，而不是根据
-环境变量推测。不要把 quick 或 smoke 分数与 full 基线混为一组。
+四组报告独立保存。对比时用 JSON 里的 `rerankers` 核对实际使用的重排方式。离线样本、快速评测和完整评测的题目不同，分数应分别比较。
 
 ## 区分空结果和降级
 
-混合检索的任一分支失败后，另一分支仍可能命中证据。远端重排失败时，本地排序也可能返回结果。
-此时 `Errors` 可以是 0，但 `Failed or degraded cases` 会把这道题计入一次。
-同一题重复执行时，质量指标和候选数使用第一次的结果，各阶段耗时取中位数，任意一次计时检索的
-故障都会保留在诊断中。预热查询不参与统计。
+全文检索没有匹配属于正常空结果。向量检索失败后由全文检索返回证据，或远程重排失败后改用本地排序，都属于降级。遇到这种情况，`errorCount` 可能是 0，`incompleteCount` 仍会记上这道题。
 
-`summary.incompleteCount` 大于 0 时，报告仍保留各题和阶段数据供排查，跳过重排阈值扫描。
-单组评测和多策略评测写完报告后以非零状态退出。回归对比拒绝使用这类报告。
-若答案评测重新检索时出现降级，则在请求回答模型和裁判模型前停止。
+同一题重复检索时，质量指标和候选数量取第一次计时的结果，各阶段耗时取中位数。任意一次计时检索的故障都会保留，预热查询不参与统计。
+
+`summary.incompleteCount` 大于 0 时，程序保留各题和各阶段的数据供排查，跳过阈值回放，写完报告后以非零状态退出。回归对比拒绝使用这类报告。若答案评测重新检索时发生降级，程序会在请求回答模型和评分模型前停止。
 
 ## 回归对比
 
-两份报告（同一 case set）对比，质量指标下降超过容差时以退出码 1 结束，可用于 CI：
+用同一套问题、语料和证据判定规则生成两份报告。下面的示例假定基准报告仍在原位置，新报告已另存为 `/tmp/new-report.json`。
 
 ```bash
 pnpm eval:rag:compare -- \
@@ -318,5 +288,4 @@ pnpm eval:rag:compare -- \
   --tolerance=0.02
 ```
 
-case set、语料或 evidence 匹配规则不同时会给出警告：分数变化可能来自数据或口径，
-而不是检索本身。延迟只展示、不参与判定，小样本单次延迟波动太大。
+若质量指标恶化超过 `0.02`，比较命令以退出码 1 结束，可用于持续集成。题集、语料或匹配规则发生变化时，程序会发出警告，需先排除这些差异再判断检索效果。小样本的单次耗时波动较大，因此比较结果只列出延迟，不据此判定回归。
