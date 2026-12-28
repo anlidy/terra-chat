@@ -23,7 +23,7 @@
 
 ## 本地启动
 
-使用 Node.js 24、pnpm 9.12.3 和支持 pgvector 的 PostgreSQL。中文分词依赖 nodejieba，缺少预编译文件时需要 Python、make 和 C++ 编译器。
+使用 Node.js 24、pnpm 9.12.3 和支持 pgvector 的 PostgreSQL。中文分词使用 jieba-wasm，服务端构建会把对应的 WebAssembly 文件一并打包。
 
 ```bash
 pnpm install --frozen-lockfile
@@ -37,7 +37,7 @@ pnpm db:migrate
 pnpm dev
 ```
 
-访问 [localhost:3000](http://localhost:3000)。本地用 `pnpm start` 验证生产包时，先将 `NEXTAUTH_URL` 设为本机实际访问的回环地址。**`pnpm build` 先执行数据库迁移**，构建前务必核对目标数据库。Vercel 使用项目中的环境变量，正常启用 BotID。
+访问 [localhost:3000](http://localhost:3000)。本地用 `pnpm start` 验证生产包时，先将 `NEXTAUTH_URL` 设为本机实际访问的回环地址。**`pnpm build` 先执行数据库迁移**，构建前务必核对目标数据库。Vercel 上的生成式对话使用 BotID 校验。资料直查走专用检索接口，两种路径都检查会话归属和消息配额。
 
 | 功能 | 条件 |
 | --- | --- |

@@ -26,7 +26,7 @@
 | [产品上下文](../PRODUCT.md) | Active | 用户、产品目标、定位、设计原则与无障碍基线 |
 | [界面设计系统](../DESIGN.md) | Active | 产品界面的颜色、排版、布局、组件和响应式规则 |
 | [Artifacts 架构](artifacts.md) | Active | 同步 Markdown 解析、流事件批处理、预览/编辑边界、保存与错误恢复、性能基准和扩展方式 |
-| [RAG 检索架构](../lib/rag/README.md) | Active | 资料直查、引用权限、并行检索、RRF、重排与降级 |
+| [RAG 检索架构](../lib/rag/README.md) | Active | 独立直查接口、引用权限、jieba-wasm 分词、并行检索、RRF、重排与降级 |
 | [RAG 评测](../evals/README.md) | Active | 实库集成测试、阈值回放、指标口径和失败报告处理 |
 
 ## 变更记录

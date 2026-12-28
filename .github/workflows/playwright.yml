@@ -12,21 +12,7 @@ jobs:
   test:
     timeout-minutes: 30
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: pgvector/pgvector:pg16
-        env:
-          POSTGRES_DB: terra_test
-          POSTGRES_HOST_AUTH_METHOD: trust
-        ports:
-          - 127.0.0.1:5432:5432
-        options: >-
-          --health-cmd "pg_isready -U postgres -d terra_test"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 10
     env:
-      POSTGRES_URL: postgres://postgres@127.0.0.1:5432/terra_test
       NEXTAUTH_URL: http://localhost:3000
       AUTH_TRUST_HOST: "true"
       NEXT_TELEMETRY_DISABLED: "1"
@@ -41,12 +27,32 @@ jobs:
         run: |
           echo "AUTH_SECRET=$(openssl rand -base64 32)" >> "$GITHUB_ENV"
           echo "ENCRYPTION_KEY=$(openssl rand -base64 32)" >> "$GITHUB_ENV"
+      # The integration suite checks inet_server_addr() too. A published
+      # Docker port would expose a loopback client and a bridge-side server.
+      - name: Start a loopback-only database on this runner
+        run: |
+          export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$POSTGRES_PASSWORD"
+          docker run -d --name terra-test-db --network host \
+            -e POSTGRES_DB=terra_test -e POSTGRES_PASSWORD \
+            pgvector/pgvector:pg16 -c listen_addresses=127.0.0.1 -c port=55432
+          for attempt in {1..60}; do
+            if docker exec terra-test-db pg_isready -h 127.0.0.1 -p 55432 -U postgres -d terra_test; then
+              echo "POSTGRES_URL=postgres://postgres:$POSTGRES_PASSWORD@127.0.0.1:55432/terra_test" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
       - run: pnpm install --frozen-lockfile
       - run: pnpm db:migrate
       - name: Exercise pgvector and full-text fallback
         run: RAG_TEST_POSTGRES_URL="$POSTGRES_URL" RAG_TEST_DB=terra_test node --import tsx --conditions=react-server evals/integration/retrieval-postgres.test.ts
       - run: pnpm exec playwright install --with-deps chromium
       - run: pnpm test
+      - name: Stop the disposable database
+        if: always()
+        run: docker rm --force terra-test-db
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

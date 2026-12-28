@@ -1,4 +1,4 @@
-import { cut, cutForSearch } from "nodejieba";
+import { cut, cut_for_search as cutForSearch } from "jieba-wasm";
 
 /**
  * Shared tokenizer for PostgreSQL full-text search.
@@ -78,9 +78,12 @@ const STOP_WORDS = new Set([
   "是否",
 ]);
 
-function segment(text: string, segmenter: (run: string) => string[]) {
+function segment(
+  text: string,
+  segmenter: (run: string, hmm: boolean) => string[]
+) {
   return Array.from(text.matchAll(TOKEN_RE), ([token]) => token)
-    .flatMap((token) => (HAN_RE.test(token) ? segmenter(token) : [token]))
+    .flatMap((token) => (HAN_RE.test(token) ? segmenter(token, true) : [token]))
     .map((token) => token.toLowerCase().trim())
     .filter((token) => token.length > 0);
 }

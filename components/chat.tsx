@@ -105,6 +105,10 @@ export function Chat({
         const lastMessage = request.messages.at(-1);
         const isToolApprovalContinuation = lastMessage?.role === "assistant";
         return {
+          api:
+            currentModelIdRef.current === READER_ID
+              ? "/api/reader"
+              : "/api/chat",
           body: {
             id: request.id,
             ...(isToolApprovalContinuation

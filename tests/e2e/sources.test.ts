@@ -227,3 +227,41 @@ test("a guest cannot use cloud storage and parallel uploads respect one quota", 
   const duplicate = await upload("note-0.txt");
   expect((await duplicate.json()).deduplicated).toBe(true);
 });
+
+test("reader accepts a question only, never tool decisions or a model connection", async ({
+  page,
+  chatPage,
+}) => {
+  await chatPage.goto();
+  const message = {
+    id: randomUUID(),
+    role: "user",
+    parts: [{ type: "text", text: "文档检索" }],
+  };
+  const payload = {
+    id: randomUUID(),
+    selectedChatModel: "terra/reader",
+    message,
+  };
+  for (const data of [
+    { ...payload, selectedChatModel: "connection/chat" },
+    { ...payload, mode: "thinking" },
+    {
+      id: payload.id,
+      selectedChatModel: payload.selectedChatModel,
+      messages: [{ role: "assistant", id: randomUUID(), parts: [] }],
+    },
+  ]) {
+    expect((await page.request.post("/api/reader", { data })).status()).toBe(
+      400
+    );
+  }
+  expect(
+    (
+      await page.request.post("/api/reader", {
+        data: payload,
+        headers: { "sec-fetch-site": "cross-site" },
+      })
+    ).status()
+  ).toBe(403);
+});

@@ -1,6 +1,9 @@
+import { ipAddress } from "@vercel/functions";
 import { createClient } from "redis";
-
+import type { UserType } from "@/app/(auth)/auth";
+import { entitlementsByUserType } from "@/lib/ai/entitlements";
 import { isProductionEnvironment } from "@/lib/constants";
+import { getMessageCountByUserId } from "@/lib/db/queries";
 import { ChatbotError } from "@/lib/errors";
 
 const MAX_MESSAGES = 10;
@@ -19,7 +22,7 @@ function getClient() {
   return client;
 }
 
-export async function checkIpRateLimit(ip: string | undefined) {
+async function checkIpRateLimit(ip: string | undefined) {
   if (!isProductionEnvironment || !ip) {
     return;
   }
@@ -44,5 +47,19 @@ export async function checkIpRateLimit(ip: string | undefined) {
     if (error instanceof ChatbotError) {
       throw error;
     }
+  }
+}
+
+export async function checkMessageLimit(
+  request: Request,
+  user: { id: string; type: UserType }
+) {
+  await checkIpRateLimit(ipAddress(request));
+  const count = await getMessageCountByUserId({
+    id: user.id,
+    differenceInHours: 1,
+  });
+  if (count >= entitlementsByUserType[user.type].maxMessagesPerHour) {
+    throw new ChatbotError("rate_limit:chat");
   }
 }

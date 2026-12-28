@@ -1,4 +1,4 @@
-import { geolocation, ipAddress } from "@vercel/functions";
+import { geolocation } from "@vercel/functions";
 import {
   convertToModelMessages,
   createUIMessageStream,
@@ -12,9 +12,8 @@ import {
 import { checkBotId } from "botid/server";
 import { after } from "next/server";
 import { createResumableStreamContext } from "resumable-stream";
-import { auth, type UserType } from "@/app/(auth)/auth";
+import { auth } from "@/app/(auth)/auth";
 import { applyToolApprovals } from "@/lib/ai/approval";
-import { entitlementsByUserType } from "@/lib/ai/entitlements";
 import { isUploadedImage } from "@/lib/ai/file-url";
 import { downloadAndEncodeImage } from "@/lib/ai/image-utils";
 import { promptBuilder } from "@/lib/ai/prompts/builder";
@@ -25,8 +24,6 @@ import {
 import { buildTimeSection } from "@/lib/ai/prompts/sections/time";
 import type { RequestHints } from "@/lib/ai/prompts/types";
 import { enabledConnection, getLanguageModel } from "@/lib/ai/providers";
-import { writeReaderResponse } from "@/lib/ai/reader";
-import { READER_ID } from "@/lib/ai/reader-mode";
 import { createDocument } from "@/lib/ai/tools/artifacts/create-document";
 import { requestSuggestions } from "@/lib/ai/tools/artifacts/request-suggestions";
 import { updateDocument } from "@/lib/ai/tools/artifacts/update-document";
@@ -43,7 +40,6 @@ import {
   createStreamId,
   deleteChatById,
   getChatById,
-  getMessageCountByUserId,
   getMessagesByChatId,
   getRetrievalScopeForChat,
   saveChat,
@@ -57,7 +53,7 @@ import { ChatbotError } from "@/lib/errors";
 import { createCitationBook, messageSources } from "@/lib/rag/citations";
 import { retrieveDocumentChunks } from "@/lib/rag/retrieve";
 import { RetrievalUnavailableError } from "@/lib/rag/types";
-import { checkIpRateLimit } from "@/lib/ratelimit";
+import { checkMessageLimit } from "@/lib/ratelimit";
 import type { ChatMessage } from "@/lib/types";
 import {
   convertToUIMessages,
@@ -184,29 +180,16 @@ export async function POST(request: Request) {
     ) {
       return new ChatbotError("bad_request:api").toResponse();
     }
-    const isReader = selectedChatModel === READER_ID;
-    if (
-      isReader &&
-      (!message ||
-        messages ||
-        message.parts.some(
-          (p) => p.type === "file" && p.mediaType !== "text/plain"
-        ))
-    ) {
+    const provider = (
+      await enabledConnection(selectedChatModel, session.user.id)
+    )?.provider;
+    if (!provider) {
       return new ChatbotError("bad_request:api").toResponse();
     }
-    const provider = isReader
-      ? null
-      : (await enabledConnection(selectedChatModel, session.user.id))?.provider;
-    if (!isReader && !provider) {
-      return new ChatbotError("bad_request:api").toResponse();
-    }
-
-    const isThinkingMode = !isReader && mode === "thinking";
+    const isThinkingMode = mode === "thinking";
 
     // Validate provider supports thinking mode
     if (
-      provider &&
       isThinkingMode &&
       !["anthropic", "openai", "alibaba"].includes(provider.format)
     ) {
@@ -216,18 +199,7 @@ export async function POST(request: Request) {
       );
     }
 
-    await checkIpRateLimit(ipAddress(request));
-
-    const userType: UserType = session.user.type;
-
-    const messageCount = await getMessageCountByUserId({
-      id: session.user.id,
-      differenceInHours: 1,
-    });
-
-    if (messageCount >= entitlementsByUserType[userType].maxMessagesPerHour) {
-      return new ChatbotError("rate_limit:chat").toResponse();
-    }
+    await checkMessageLimit(request, session.user);
 
     const isToolApprovalFlow = Boolean(messages);
 
@@ -241,9 +213,6 @@ export async function POST(request: Request) {
           .trim()
           .replaceAll(/\s+/gu, " ")
           .slice(0, 48) || "New chat";
-      if (isReader) {
-        return Promise.resolve(shortTitle);
-      }
       return generateTitleFromUserMessage({
         message: input,
         userId: session.user.id,
@@ -315,57 +284,6 @@ export async function POST(request: Request) {
           },
         ],
       });
-    }
-
-    if (isReader && message) {
-      const stream = createUIMessageStream<ChatMessage>({
-        generateId: generateUUID,
-        execute: async ({ writer }) => {
-          writer.write({ type: "start" });
-          const book = createCitationBook((part) => writer.write(part));
-          await writeReaderResponse({
-            chatId: id,
-            userId: session.user.id,
-            query: getTextFromMessage(message),
-            signal: request.signal,
-            writer,
-            book,
-          });
-          if (titlePromise) {
-            const title = await titlePromise;
-            await updateChatTitleById({ chatId: id, title });
-            writer.write({
-              type: "data-chat-title",
-              data: title,
-              transient: true,
-            });
-          }
-        },
-        onFinish: async ({ responseMessage, isAborted }) => {
-          if (
-            !isAborted &&
-            responseMessage.parts.some((part) => part.type === "text")
-          ) {
-            await saveMessages({
-              messages: [
-                {
-                  chatId: id,
-                  id: responseMessage.id,
-                  role: "assistant",
-                  parts: responseMessage.parts,
-                  attachments: [],
-                  createdAt: new Date(),
-                },
-              ],
-            });
-          }
-        },
-        onError: () => "暂时无法检索资料，请稍后重试。",
-      });
-      return createUIMessageStreamResponse({ stream });
-    }
-    if (!provider) {
-      return new ChatbotError("bad_request:api").toResponse();
     }
 
     const IMAGE_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"];

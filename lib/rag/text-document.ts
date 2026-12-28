@@ -1,6 +1,6 @@
 // Small UTF-8 notes can be stored losslessly in the existing chunk rows.
 // Use a distinct version so a vector-indexed copy is never mistaken for one.
-export const TEXT_PIPELINE_VERSION = "terra-text-v1";
+export const TEXT_PIPELINE_VERSION = "terra-text-v2";
 export const TEXT_STORAGE = "urn:terra:chunk-text";
 export const MAX_TEXT_BYTES = 64 * 1024;
 export const MAX_TEXT_CHUNKS = 192;

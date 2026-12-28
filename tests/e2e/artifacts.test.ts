@@ -23,7 +23,7 @@ async function installArtifactStream(
             : input instanceof URL
               ? input.href
               : input.url;
-        if (!url.endsWith("/api/chat")) {
+        if (!url.endsWith("/api/reader")) {
           return originalFetch(input, init);
         }
 
