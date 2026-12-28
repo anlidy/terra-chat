@@ -20,16 +20,18 @@ test.describe("Chat Page", () => {
   });
 
   test("suggested actions are visible on empty chat", async ({ page }) => {
-    await page.goto("/");
-    await expect(
-      page.locator("[data-testid='suggested-actions']")
-    ).toBeVisible();
+    const examples = page.getByRole("main").getByTestId("suggested-actions");
+    await expect(examples).toBeVisible();
+    await expect(examples.getByRole("button")).toHaveCount(3);
+    await expect(examples).toContainText("向量检索超时了怎么办？");
   });
 
-  test("input clears after sending", async ({ chatPage }) => {
+  test("input clears after sending", async ({ chatPage, page }) => {
     await chatPage.typeMessage("Test message");
     await chatPage.sendMessage();
     await expect(chatPage.getInput()).toHaveValue("");
+    await expect(page.getByTestId("message-assistant")).toBeVisible();
+    await expect(chatPage.getSendButton()).toBeVisible();
   });
 
   test("input supports multiline text", async ({ chatPage }) => {
