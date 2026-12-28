@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { performance } from "node:perf_hooks";
+import { runInNewContext } from "node:vm";
 import type { DataUIPart } from "ai";
 import baseline from "@/artifacts/perf-baseline.json";
 import type { UIArtifact } from "@/components/artifact";
@@ -68,7 +69,7 @@ function measureLegacy() {
     totals.push(performance.now() - startedAt);
   }
   return {
-    commitsPerRun: DELTA_COUNT,
+    markdownParsesPerRun: DELTA_COUNT,
     total: summarize(totals),
     tasks: summarize(taskDurations),
   };
@@ -95,7 +96,7 @@ function measureBatched() {
     totals.push(performance.now() - startedAt);
   }
   return {
-    commitsPerRun: Math.ceil(DELTA_COUNT / BATCH_SIZE),
+    markdownParsesPerRun: Math.ceil(DELTA_COUNT / BATCH_SIZE),
     total: summarize(totals),
     tasks: summarize(taskDurations),
   };
@@ -112,20 +113,31 @@ function readInitialJavaScript() {
   }
 
   const manifest = fs.readFileSync(manifestPath, "utf8");
-  const entryPattern = /"[^"]*\/app\/\(chat\)\/page":\[(.*?)\]/g;
-  let match = entryPattern.exec(manifest);
-  let lastMatch = match;
-  while (match) {
-    lastMatch = match;
-    match = entryPattern.exec(manifest);
-  }
-  if (!lastMatch) {
+  // Next may compact the generated manifest into indexed tables. Read the
+  // local build's exported object instead of matching its JavaScript syntax.
+  const context: {
+    __RSC_MANIFEST?: Record<
+      string,
+      { entryJSFiles?: Record<string, string[]> }
+    >;
+  } = {};
+  runInNewContext(manifest, context, {
+    timeout: 1000,
+    contextCodeGeneration: { strings: false, wasm: false },
+  });
+  const entries = context.__RSC_MANIFEST?.["/(chat)/page"]?.entryJSFiles;
+  const assets = Object.entries(entries ?? {}).find(([name]) =>
+    name.endsWith("/app/(chat)/page")
+  )?.[1];
+  if (!assets?.length) {
     return { available: false as const };
   }
-
-  const files = [...lastMatch[1].matchAll(/static\/chunks\/([^"\]]+)/g)].map(
-    (chunkMatch) => chunkMatch[1]
-  );
+  const files = [...new Set(assets)].map((file) => {
+    if (!/^static\/chunks\/[\w.~-]+\.js$/u.test(file)) {
+      throw new Error("Unexpected initial JavaScript path");
+    }
+    return file.slice("static/chunks/".length);
+  });
   const chunks = files.map((file) => {
     const filePath = path.join(root, ".next/static/chunks", file);
     return {
@@ -162,7 +174,7 @@ const report = {
     runs: RUNS,
     deltaCount: DELTA_COUNT,
     batchSize: BATCH_SIZE,
-    note: "Local synthetic CPU stress scenario; not production INP or Core Web Vitals.",
+    note: "Local synthetic CPU benchmark for Markdown parsing and batched state updates.",
   },
   streamAndMarkdown: {
     legacy,

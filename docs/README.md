@@ -4,9 +4,9 @@
 >
 > **范围**：仓库文档目录、职责与生命周期
 >
-> **最后核验**：2026-07-22
+> **最后核验**：2026-12-28
 
-本页是 FurryChatbot 的文档目录。代码和配置是运行行为的最终依据；文档用于解释目标、约束、架构和操作方式。如果两者不一致，应先核对实现，再在同一次变更中修正文档。
+本页列出 Terra Chat 的文档与维护状态。运行行为以代码和配置为准，文档说明设计取舍、验证方法和使用限制。
 
 ## 文档分层
 
@@ -26,7 +26,8 @@
 | [产品上下文](../PRODUCT.md) | Active | 用户、产品目标、定位、设计原则与无障碍基线 |
 | [界面设计系统](../DESIGN.md) | Active | 产品界面的颜色、排版、布局、组件和响应式规则 |
 | [Artifacts 架构](artifacts.md) | Active | 同步 Markdown 解析、流事件批处理、预览/编辑边界、保存与错误恢复、性能基准和扩展方式 |
-| [RAG 检索架构](../lib/rag/README.md) | Active | pgvector、PostgreSQL lexical 检索、RRF 与可选 rerank 的当前实现 |
+| [RAG 检索架构](../lib/rag/README.md) | Active | 资料直查、引用权限、并行检索、RRF、重排与降级 |
+| [RAG 评测](../evals/README.md) | Active | 实库集成测试、阈值回放、指标口径和失败报告处理 |
 
 ## 变更记录
 
@@ -46,7 +47,7 @@ OpenSpec 目录描述功能变更的意图和实施轨迹，不自动成为当�
 
 | 文档 | 状态 | 说明 |
 | --- | --- | --- |
-| [RAG 可靠性与通用化改进计划](plans/2026-07-19-rag-improvement-and-generalization-plan.md) | In progress | 阶段 0 评测已升级为 35 EN / 30 ZH / 10 project 分层语料，含诊断检索指标、语言/题型切片、答案质量和稳定覆盖式报告；扩展 full 基线待重跑 |
+| [RAG 可靠性与通用化改进计划](plans/2026-07-19-rag-improvement-and-generalization-plan.md) | In progress | 阶段 0 已完成 20 题历史回放与独立 PostgreSQL 集成测试，75 题四策略基线仍待运行 |
 | [RAG Evaluation-First 设计](specs/2026-07-19-rag-evaluation-first-design.md) | Implemented | 评测优先的 RAG 改进设计 |
 | [RAG Evaluation-First 实施计划](plans/2026-07-19-rag-evaluation-first.md) | Implemented | 对应设计的分步实施计划 |
 

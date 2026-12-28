@@ -20,13 +20,13 @@ test.describe("Model Selector", () => {
       const text = await trigger.textContent();
       const matchesAnyModel =
         MOCK_MODELS.some((m) => text?.includes(m.name)) ||
-        text?.includes("Select model");
+        text?.includes("选择模型");
       expect(matchesAnyModel).toBeTruthy();
     });
 
     test("opens dialog with search input on click", async ({ page }) => {
       await page.getByTestId("model-selector-trigger").first().click();
-      await expect(page.getByPlaceholder("Search models...")).toBeVisible();
+      await expect(page.getByPlaceholder("搜索模型")).toBeVisible();
     });
 
     test("shows provider groups", async ({ page }) => {
@@ -39,7 +39,7 @@ test.describe("Model Selector", () => {
 
     test("can search and filter models", async ({ page }) => {
       await page.getByTestId("model-selector-trigger").first().click();
-      await page.getByPlaceholder("Search models...").fill("Claude");
+      await page.getByPlaceholder("搜索模型").fill("Claude");
 
       await expect(page.getByText("Claude Haiku").first()).toBeVisible();
       await expect(page.getByText("Claude Sonnet").first()).toBeVisible();
@@ -50,7 +50,7 @@ test.describe("Model Selector", () => {
       await page.getByTestId("model-selector-trigger").first().click();
       await page.getByText("Claude Haiku").first().click();
 
-      await expect(page.getByPlaceholder("Search models...")).not.toBeVisible();
+      await expect(page.getByPlaceholder("搜索模型")).not.toBeVisible();
 
       await expect(
         page.getByTestId("model-selector-trigger").first()
@@ -59,11 +59,11 @@ test.describe("Model Selector", () => {
 
     test("closes dialog on Escape", async ({ page }) => {
       await page.getByTestId("model-selector-trigger").first().click();
-      await expect(page.getByPlaceholder("Search models...")).toBeVisible();
+      await expect(page.getByPlaceholder("搜索模型")).toBeVisible();
 
       await page.keyboard.press("Escape");
 
-      await expect(page.getByPlaceholder("Search models...")).not.toBeVisible();
+      await expect(page.getByPlaceholder("搜索模型")).not.toBeVisible();
     });
   });
 
@@ -76,7 +76,7 @@ test.describe("Model Selector", () => {
 
     test("shows configure provider prompt", async ({ page }) => {
       const trigger = page.getByTestId("model-selector-trigger").first();
-      await expect(trigger).toContainText("Configure a provider");
+      await expect(trigger).toContainText("连接模型");
     });
 
     test("navigates to provider settings on click", async ({ page }) => {

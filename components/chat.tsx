@@ -1,7 +1,10 @@
 "use client";
 
 import { useChat } from "@ai-sdk/react";
-import { DefaultChatTransport } from "ai";
+import {
+  DefaultChatTransport,
+  lastAssistantMessageIsCompleteWithApprovalResponses,
+} from "ai";
 import dynamic from "next/dynamic";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
@@ -16,11 +19,14 @@ import { unstable_serialize } from "swr/infinite";
 import { ChatHeader } from "@/components/chat-header";
 import { useArtifactSelector } from "@/hooks/use-artifact";
 import { useAutoResume } from "@/hooks/use-auto-resume";
+import { READER_ID } from "@/lib/ai/reader-mode";
+import type { listChatResources } from "@/lib/db/queries";
 import type { Vote } from "@/lib/db/schema";
 import { ChatbotError } from "@/lib/errors";
 import type { Attachment, ChatMessage } from "@/lib/types";
 import { fetcher, fetchWithErrorHandlers, generateUUID } from "@/lib/utils";
 import { useDataStream } from "./data-stream-provider";
+import { Greeting } from "./greeting";
 import { Messages } from "./messages";
 import { MultimodalInput } from "./multimodal-input";
 import { PROJECTS_CACHE_KEY } from "./project-sidebar";
@@ -91,34 +97,13 @@ export function Chat({
     id,
     messages: initialMessages,
     generateId: generateUUID,
-    sendAutomaticallyWhen: ({ messages: currentMessages }) => {
-      const lastMessage = currentMessages.at(-1);
-      const shouldContinue =
-        lastMessage?.parts?.some(
-          (part) =>
-            "state" in part &&
-            part.state === "approval-responded" &&
-            "approval" in part &&
-            (part.approval as { approved?: boolean })?.approved === true
-        ) ?? false;
-      return shouldContinue;
-    },
+    sendAutomaticallyWhen: lastAssistantMessageIsCompleteWithApprovalResponses,
     transport: new DefaultChatTransport({
       api: "/api/chat",
       fetch: fetchWithErrorHandlers,
       prepareSendMessagesRequest(request) {
         const lastMessage = request.messages.at(-1);
-        const isToolApprovalContinuation =
-          lastMessage?.role !== "user" ||
-          request.messages.some((msg) =>
-            msg.parts?.some((part) => {
-              const state = (part as { state?: string }).state;
-              return (
-                state === "approval-responded" || state === "output-denied"
-              );
-            })
-          );
-
+        const isToolApprovalContinuation = lastMessage?.role === "assistant";
         return {
           body: {
             id: request.id,
@@ -132,10 +117,16 @@ export function Chat({
       },
     }),
     onData: (dataPart) => {
-      appendDataPart(dataPart);
+      if (
+        dataPart.type !== "data-citation" &&
+        dataPart.type !== "data-reader"
+      ) {
+        appendDataPart(dataPart);
+      }
     },
     onFinish: () => {
       flushDataParts();
+      mutate(`/api/chats/${id}/resources`);
       mutate(unstable_serialize(getChatHistoryPaginationKey));
       mutate(PROJECTS_CACHE_KEY);
     },
@@ -170,6 +161,11 @@ export function Chat({
 
   useEffect(() => {
     if (query && !hasAppendedQuery) {
+      if (currentModelId !== READER_ID) {
+        setInput(query.slice(0, 2000));
+        setHasAppendedQuery(true);
+        return;
+      }
       sendMessage({
         role: "user" as const,
         parts: [{ type: "text", text: query }],
@@ -178,7 +174,7 @@ export function Chat({
       setHasAppendedQuery(true);
       window.history.replaceState({}, "", `/chat/${id}`);
     }
-  }, [query, sendMessage, hasAppendedQuery, id]);
+  }, [query, sendMessage, hasAppendedQuery, id, currentModelId]);
 
   const { data: votes } = useSWR<Vote[]>(
     messages.length >= 2 ? `/api/vote?chatId=${id}` : null,
@@ -193,44 +189,98 @@ export function Chat({
     setMessages,
   });
 
+  const isEmpty = messages.length === 0 && !isReadonly;
+  const showResources =
+    readyResourceCount > 0 ||
+    Boolean(project) ||
+    messages.some((item) =>
+      item.parts.some(
+        (part) => part.type === "file" && !part.mediaType.startsWith("image/")
+      )
+    );
+  const { data: resources } = useSWR<
+    Awaited<ReturnType<typeof listChatResources>>
+  >(
+    showResources && !isReadonly ? `/api/chats/${id}/resources` : null,
+    fetcher
+  );
+  const resourceCount = resources
+    ? new Set(
+        resources
+          .filter((file) => file.status === "ready")
+          .map((file) => file.id)
+      ).size
+    : readyResourceCount;
+  const hasDocuments = resourceCount > 0 || attachments.length > 0;
+
   return (
     <>
       <div className="overscroll-behavior-contain flex h-dvh min-w-0 touch-pan-y flex-col bg-background">
         <ChatHeader
-          isReadonly={isReadonly}
-          project={project}
-          readyResourceCount={readyResourceCount}
-        />
-
-        <Messages
-          addToolApprovalResponse={addToolApprovalResponse}
           chatId={id}
           isReadonly={isReadonly}
-          messages={messages}
-          regenerate={regenerate}
-          selectedModelId={initialChatModel}
-          setMessages={setMessages}
-          status={status}
-          votes={votes}
+          onRemove={(resourceId) => {
+            setAttachments((files) =>
+              files.filter((file) => file.resourceId !== resourceId)
+            );
+          }}
+          project={project}
+          readyResourceCount={resourceCount}
+          showResources={showResources}
         />
 
-        <div className="sticky bottom-0 z-1 mx-auto flex w-full max-w-3xl gap-2 border-t-0 bg-background px-4 pb-4 md:px-6 md:pb-6">
-          {!isReadonly && (
-            <MultimodalInput
-              attachments={attachments}
-              chatId={id}
-              input={input}
-              messages={messages}
-              onModelChange={setCurrentModelId}
-              selectedModelId={currentModelId}
-              sendMessage={sendMessage}
-              setAttachments={setAttachments}
-              setInput={setInput}
-              setMessages={setMessages}
-              status={status}
-              stop={handleStop}
-            />
-          )}
+        {!isEmpty && (
+          <Messages
+            addToolApprovalResponse={addToolApprovalResponse}
+            chatId={id}
+            isReadonly={isReadonly}
+            messages={messages}
+            regenerate={regenerate}
+            selectedModelId={currentModelId}
+            setMessages={setMessages}
+            status={status}
+            votes={votes}
+          />
+        )}
+
+        <div
+          className={
+            isEmpty
+              ? "flex min-h-0 flex-1 overflow-y-auto"
+              : "shrink-0 bg-background"
+          }
+        >
+          <div
+            className={
+              isEmpty
+                ? "mx-auto my-auto w-full max-w-[700px] px-5 pt-6 pb-16 sm:px-8 sm:pb-24"
+                : "mx-auto w-full max-w-3xl px-4 pb-4 md:px-6 md:pb-6"
+            }
+          >
+            {isEmpty && (
+              <Greeting
+                hasDocuments={hasDocuments}
+                reader={currentModelId === READER_ID}
+              />
+            )}
+            {!isReadonly && (
+              <MultimodalInput
+                attachments={attachments}
+                chatId={id}
+                hasDocuments={hasDocuments}
+                input={input}
+                messages={messages}
+                onModelChange={setCurrentModelId}
+                selectedModelId={currentModelId}
+                sendMessage={sendMessage}
+                setAttachments={setAttachments}
+                setInput={setInput}
+                setMessages={setMessages}
+                status={status}
+                stop={handleStop}
+              />
+            )}
+          </div>
         </div>
       </div>
 

@@ -4,7 +4,9 @@
 >
 > **范围**：文档生命周期、摄取可靠性、检索质量、通用模块边界、评测与可观测性
 >
-> **最后核验**：2026-07-22
+> **最后核验**：2026-12-28
+
+第 1、2 节保留立项时的情况。当前实现见[检索架构](../../lib/rag/README.md)，已验证的范围与待办见第 5.1 节。
 
 ## 1. 背景与结论
 
@@ -14,7 +16,7 @@
 
 本计划采用“先可测、再可靠、后抽象、最后优化质量”的顺序，避免在没有基线时同时替换多个组件，导致效果变化无法归因。
 
-## 2. 当前基线
+## 2. 立项基线（2026 年 7 月）
 
 ### 2.1 当前数据流
 
@@ -230,6 +232,13 @@ Project scenarios case hash 为 `sha256:d1434a9c40ab37d11e717d1d7fe23a9deb9964ab
 - `pnpm eval:rag:real -- --reuse-chat=b96df0c0-5e23-4650-b2d3-59f5ef43b258 --profile=quick --dataset=all --strategies=hybrid-rerank`：迁移后 2 个真实检索 run、10 个 case 完成，无 case exception；10 次 `qwen3-rerank` 请求全部成功，报告记录 `aliyun/qwen3-rerank: succeeded`，表中 hybrid + rerank 延迟与质量指标已更新为本次结果。
 - `pnpm eval:rag:real -- --dataset=project --profile=quick --strategies=all`：4 份固定项目语料完成摄取，4 个真实检索 run、40 个 case 执行完成，无 case exception；临时数据库数据已清理，质量和延迟见上表。
 - `pnpm eval:rag:real -- --dataset=project --strategies=hybrid-rerank --answer-model=<provider-id>/deepseek-v4-flash`：10 个回答和 10 个 LLM judge case 完成，临时数据已清理；answer 指标、token、40 次端到端调用与成本见上文。
+
+#### 2026-12-28 校验记录
+
+- 增加 `pnpm eval:rag:replay`，将多份未过滤的远端重排报告按题合并。2026-10-07 的三个历史样本共 20 题。阈值从 0 调到 0.5 后保留 100 → 39 段，命中 14/17 道可答题，同时少保留一段相关内容。[分母和限制](../../evals/README.md#离线回放重排阈值)。
+- 在临时 PostgreSQL + pgvector 实例验证范围隔离、关联去重、单路降级、两路失败、主动取消、超时后复用连接。自动测试运行独立实例，无需线上数据库或付费模型。
+- 评测若出现检索失败、向量降级或远程重排回退，报告会记录原因，回归对比拒绝采用该结果。资料直查和引用弹窗另由浏览器用例验证。
+- 阶段 0 保持开放。仍需相同版本、相同语料下的 35 道英文、30 道中文和 10 道项目题四策略全量对比。历史回放无法证明本次并发改造的线上延迟或回答质量，当前没有默认启用相关度阈值。
 
 ### 5.2 阶段 1：修正文档生命周期和摄取可靠性
 

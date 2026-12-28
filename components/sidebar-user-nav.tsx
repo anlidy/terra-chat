@@ -1,6 +1,6 @@
 "use client";
 
-import { ChevronUp, Settings } from "lucide-react";
+import { ChevronUp, CircleUserRound, Settings } from "lucide-react";
 import Image from "next/image";
 import { useRouter } from "next/navigation";
 import type { User } from "next-auth";
@@ -31,10 +31,8 @@ export function SidebarUserNav({ user }: { user: User }) {
 
   const isGuest = guestRegex.test(data?.user?.email ?? "");
 
-  const avatarSrc =
-    profile?.avatarUrl ?? `https://avatar.vercel.sh/${user.email}`;
-  const displayLabel =
-    profile?.displayName || (isGuest ? "Guest" : user?.email);
+  const avatarSrc = profile?.avatarUrl;
+  const displayLabel = profile?.displayName || (isGuest ? "访客" : user?.email);
 
   return (
     <SidebarMenu>
@@ -59,13 +57,20 @@ export function SidebarUserNav({ user }: { user: User }) {
                 className="h-12 w-full data-[state=open]:bg-sidebar-accent data-[state=open]:text-sidebar-accent-foreground group-data-[collapsible=icon]:mx-auto group-data-[collapsible=icon]:size-10 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:p-0"
                 data-testid="user-nav-button"
               >
-                <Image
-                  alt={user.email ?? "User Avatar"}
-                  className="size-8 shrink-0 rounded-full"
-                  height={32}
-                  src={avatarSrc}
-                  width={32}
-                />
+                {avatarSrc ? (
+                  <Image
+                    alt={user.email ?? "User Avatar"}
+                    className="size-8 shrink-0 rounded-full"
+                    height={32}
+                    src={avatarSrc}
+                    width={32}
+                  />
+                ) : (
+                  <CircleUserRound
+                    className="size-7! shrink-0 text-muted-foreground"
+                    strokeWidth={1.5}
+                  />
+                )}
                 <span
                   className="truncate group-data-[collapsible=icon]:hidden"
                   data-testid="user-email"
@@ -87,7 +92,7 @@ export function SidebarUserNav({ user }: { user: User }) {
               onSelect={() => router.push("/settings")}
             >
               <Settings className="mr-2 size-4" />
-              Settings
+              设置
             </DropdownMenuItem>
             <DropdownMenuSeparator />
             <DropdownMenuItem asChild data-testid="user-nav-item-auth">
@@ -114,7 +119,7 @@ export function SidebarUserNav({ user }: { user: User }) {
                 }}
                 type="button"
               >
-                {isGuest ? "Login to your account" : "Sign out"}
+                {isGuest ? "登录账号" : "退出登录"}
               </button>
             </DropdownMenuItem>
           </DropdownMenuContent>

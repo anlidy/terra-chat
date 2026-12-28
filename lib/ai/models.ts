@@ -3,4 +3,5 @@ export type ChatModel = {
   name: string;
   provider: string;
   description: string;
+  supportsThinking?: boolean;
 };

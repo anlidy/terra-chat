@@ -30,3 +30,20 @@ test("zero-based gold pages are shifted to the parser's 1-based pages", () => {
   assert.deepEqual(offsetEvidencePages(evalCase, 1).evidencePages, [1, 40]);
   assert.equal(offsetEvidencePages(evalCase, 0), evalCase);
 });
+
+test("diagnostics keep first-run counts and expose failures from any timed run", () => {
+  assert.deepEqual(
+    mergeDiagnostics([
+      { vectorCount: 8, lexicalCount: 0 },
+      { vectorError: "embedding_timeout", lexicalCount: 1 },
+      { lexicalError: "lexical_failed", rerankError: "rerank_failed" },
+    ]),
+    {
+      vectorCount: 8,
+      lexicalCount: 0,
+      vectorError: "embedding_timeout",
+      lexicalError: "lexical_failed",
+      rerankError: "rerank_failed",
+    }
+  );
+});

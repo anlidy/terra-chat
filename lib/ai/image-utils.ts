@@ -1,4 +1,5 @@
 import sharp from "sharp";
+import { isUploadedImage } from "./file-url";
 
 const MAX_PX = 2048;
 
@@ -6,7 +7,13 @@ export async function downloadAndEncodeImage(
   url: string,
   mediaType: string
 ): Promise<string> {
-  const response = await fetch(url);
+  if (!isUploadedImage(url)) {
+    throw new Error("Unknown image origin");
+  }
+  const response = await fetch(url, {
+    redirect: "error",
+    signal: AbortSignal.timeout(12_000),
+  });
   if (!response.ok) {
     throw new Error(
       `Failed to download image: ${response.status} ${response.statusText}`

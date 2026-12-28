@@ -1,7 +1,29 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { afterEach, beforeEach, mock } from "node:test";
 
-import { embedTexts } from "./embed";
+import { embedText, embedTexts } from "./embed";
+
+const savedKey = process.env.ZHIPU_API_KEY;
+beforeEach(() => {
+  process.env.ZHIPU_API_KEY = "unit-test-only";
+});
+afterEach(() => {
+  mock.restoreAll();
+  if (savedKey === undefined) {
+    Reflect.deleteProperty(process.env, "ZHIPU_API_KEY");
+  } else {
+    process.env.ZHIPU_API_KEY = savedKey;
+  }
+});
+
+test("missing embedding credentials fail before sending the query", async () => {
+  process.env.ZHIPU_API_KEY = " ";
+  const request = mock.method(globalThis, "fetch", () => {
+    throw new Error("Unexpected request");
+  });
+  await assert.rejects(embedText("private query"), /ZHIPU_API_KEY/u);
+  assert.equal(request.mock.callCount(), 0);
+});
 
 function embeddingResponse(inputs: string[]): Response {
   return Response.json({
@@ -113,4 +135,45 @@ test("embedTexts rejects responses that omit an input index", async () => {
   } finally {
     globalThis.fetch = previousFetch;
   }
+});
+
+test("query embedding deadline cancels the underlying request without retry", async () => {
+  const timeout = new AbortController();
+  const deadlines: number[] = [];
+  mock.method(AbortSignal, "timeout", (ms: number) => {
+    deadlines.push(ms);
+    return ms === 8000 ? timeout.signal : new AbortController().signal;
+  });
+  let attempts = 0;
+  mock.method(globalThis, "fetch", (_url: unknown, init: RequestInit) => {
+    attempts += 1;
+    const signal = init.signal;
+    assert.ok(signal);
+    return new Promise((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(signal.reason), {
+        once: true,
+      });
+    });
+  });
+  const result = embedText("query", new AbortController().signal);
+  timeout.abort(new DOMException("deadline", "TimeoutError"));
+  await assert.rejects(result, { name: "TimeoutError" });
+  assert.deepEqual(deadlines, [8000, 60_000]);
+  assert.equal(attempts, 1);
+});
+
+test("cancelling a query during embedding backoff prevents the next attempt", async () => {
+  const request = new AbortController();
+  const retrying = Promise.withResolvers<void>();
+  mock.method(console, "warn", () => retrying.resolve());
+  let attempts = 0;
+  mock.method(globalThis, "fetch", () => {
+    attempts += 1;
+    return Promise.resolve(new Response("retry later", { status: 429 }));
+  });
+  const result = embedText("query", request.signal);
+  await retrying.promise;
+  request.abort();
+  await assert.rejects(result, { name: "AbortError" });
+  assert.equal(attempts, 1);
 });

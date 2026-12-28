@@ -2,8 +2,17 @@ import { withBotId } from "botid/next/config";
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  serverExternalPackages: ["nodejieba"],
+  serverExternalPackages: ["nodejieba", "undici"],
+  outputFileTracingIncludes: {
+    "/api/**": [
+      "./node_modules/nodejieba/submodules/cppjieba/dict/*",
+      "./node_modules/nodejieba/build/Release/nodejieba.node",
+    ],
+  },
   cacheComponents: true,
+  partialPrefetching: false,
+  agentRules: false,
+  experimental: { agentUpgrade: false },
   images: {
     remotePatterns: [
       {

@@ -7,6 +7,7 @@ import { getLanguageModel } from "../../lib/ai/providers";
 import { getCustomProviderById } from "../../lib/db/queries";
 import { RAG_PIPELINE_VERSION } from "../../lib/rag/config";
 import { retrieveDocumentChunks } from "../../lib/rag/retrieve";
+import type { RetrievalDiagnostics } from "../../lib/rag/types";
 import {
   type AnswerPricing,
   evaluateCitations,
@@ -15,7 +16,7 @@ import {
   parseAnswerJudge,
   resolveAnswerPricing,
 } from "./answer-metrics";
-import { latestReportFileStem } from "./report";
+import { hasRetrievalFailure, latestReportFileStem } from "./report";
 import type { RagEvalCase } from "./schema";
 
 type AnswerEvaluationCaseResult = {
@@ -106,7 +107,9 @@ export async function runAnswerEvaluation({
   const results: AnswerEvaluationCaseResult[] = [];
 
   for (const [index, evalCase] of cases.entries()) {
+    const diagnostics: RetrievalDiagnostics = {};
     const chunks = await retrieveDocumentChunks({
+      diagnostics,
       chatId,
       documentIds,
       query: evalCase.query,
@@ -114,6 +117,9 @@ export async function runAnswerEvaluation({
       strategy: "hybrid",
       useRerank: true,
     });
+    if (hasRetrievalFailure(diagnostics)) {
+      throw new Error("Answer evaluation stopped after degraded retrieval");
+    }
     const context = chunks
       .map((chunk) => `[${chunk.fileName}]\n${chunk.content}`)
       .join("\n\n");

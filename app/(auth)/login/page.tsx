@@ -7,6 +7,7 @@ import { useActionState, useEffect, useState } from "react";
 
 import { AuthForm } from "@/components/auth-form";
 import { SubmitButton } from "@/components/submit-button";
+import { TerraMark } from "@/components/terra-mark";
 import { toast } from "@/components/toast";
 import { type LoginActionState, login } from "../actions";
 
@@ -30,12 +31,12 @@ export default function Page() {
     if (state.status === "failed") {
       toast({
         type: "error",
-        description: "Invalid credentials!",
+        description: "登录失败，请检查邮箱和密码。",
       });
     } else if (state.status === "invalid_data") {
       toast({
         type: "error",
-        description: "Failed validating your submission!",
+        description: "请输入有效的邮箱和至少 6 个字符的密码。",
       });
     } else if (state.status === "success") {
       setIsSuccessful(true);
@@ -50,25 +51,25 @@ export default function Page() {
   };
 
   return (
-    <div className="flex h-dvh w-screen items-start justify-center bg-background pt-12 md:items-center md:pt-0">
-      <div className="flex w-full max-w-md flex-col gap-12 overflow-hidden rounded-2xl">
+    <div className="flex min-h-dvh w-full items-start justify-center bg-background py-12 md:items-center">
+      <div className="flex w-full max-w-md flex-col gap-7">
         <div className="flex flex-col items-center justify-center gap-2 px-4 text-center sm:px-16">
-          <h3 className="font-semibold text-xl dark:text-zinc-50">Sign In</h3>
-          <p className="text-gray-500 text-sm dark:text-zinc-400">
-            Use your email and password to sign in
+          <TerraMark className="mb-2 size-8 text-teal-800 dark:text-teal-300" />
+          <h1 className="font-semibold text-xl">登录 Terra Chat</h1>
+          <p className="text-muted-foreground text-sm">
+            使用注册时的邮箱和密码登录。
           </p>
         </div>
         <AuthForm action={handleSubmit} defaultEmail={email}>
-          <SubmitButton isSuccessful={isSuccessful}>Sign in</SubmitButton>
-          <p className="mt-4 text-center text-gray-600 text-sm dark:text-zinc-400">
-            {"Don't have an account? "}
+          <SubmitButton isSuccessful={isSuccessful}>登录</SubmitButton>
+          <p className="mt-1 text-center text-muted-foreground text-sm">
+            还没有账号？
             <Link
-              className="font-semibold text-gray-800 hover:underline dark:text-zinc-200"
+              className="inline-flex min-h-11 items-center px-1 font-medium text-teal-800 underline-offset-4 hover:underline dark:text-teal-300"
               href="/register"
             >
-              Sign up
+              注册
             </Link>
-            {" for free."}
           </p>
         </AuthForm>
       </div>

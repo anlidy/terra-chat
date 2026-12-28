@@ -18,6 +18,7 @@ import {
   SidebarMenuItem,
   useSidebar,
 } from "@/components/ui/sidebar";
+import { TerraMark } from "./terra-mark";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 
 export function AppSidebar({ user }: { user: User | undefined }) {
@@ -41,13 +42,15 @@ export function AppSidebar({ user }: { user: User | undefined }) {
                   setOpenMobile(false);
                 }}
               >
-                <span className="rounded-md px-2 py-1 font-semibold text-lg text-sidebar-foreground transition-colors hover:bg-sidebar-accent">
-                  Chatbot
+                <span className="flex items-center gap-2 rounded-md px-2 py-1 font-semibold text-lg text-sidebar-foreground transition-colors hover:bg-sidebar-accent">
+                  <TerraMark className="size-6 text-teal-800 dark:text-teal-300" />
+                  Terra Chat
                 </span>
               </Link>
               <Tooltip>
                 <TooltipTrigger asChild>
                   <Button
+                    aria-label="切换侧边栏"
                     className="size-8 shrink-0 rounded-lg text-sidebar-foreground/70 transition-colors hover:bg-sidebar-accent hover:text-sidebar-foreground group-data-[collapsible=icon]:ml-0"
                     data-testid="sidebar-toggle-button"
                     onClick={toggleSidebar}
@@ -58,24 +61,25 @@ export function AppSidebar({ user }: { user: User | undefined }) {
                   </Button>
                 </TooltipTrigger>
                 <TooltipContent align="end" className="hidden md:block">
-                  Toggle Sidebar
+                  切换侧边栏
                 </TooltipContent>
               </Tooltip>
             </div>
           </SidebarMenuItem>
           <SidebarMenuItem className="mt-2">
             <SidebarMenuButton
+              aria-label="新对话"
               className="group-data-[collapsible=icon]:mx-auto group-data-[collapsible=icon]:w-8"
               onClick={() => {
                 setOpenMobile(false);
                 router.push("/");
                 router.refresh();
               }}
-              tooltip="New Chat"
+              tooltip="新对话"
               type="button"
             >
               <PlusIcon />
-              <span>New Chat</span>
+              <span>新对话</span>
             </SidebarMenuButton>
           </SidebarMenuItem>
         </SidebarMenu>

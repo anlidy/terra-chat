@@ -1,223 +1,347 @@
 "use client";
 
+import { UserRound } from "lucide-react";
 import Image from "next/image";
+import Link from "next/link";
 import { useTheme } from "next-themes";
-import { type ChangeEvent, useRef, useState } from "react";
+import { type ChangeEvent, type FormEvent, useRef, useState } from "react";
 import useSWR from "swr";
 import { toast } from "@/components/toast";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import type { ChatModel } from "@/lib/ai/models";
+import { READER_ID } from "@/lib/ai/reader-mode";
+import type { UserProfile } from "@/lib/db/schema";
+import { saveChatModelAsCookie } from "../../actions";
+import {
+  errorMessage,
+  primaryStyle,
+  requestSettings,
+  selectStyle,
+} from "../settings-client";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
-
-type ProfileData = {
-  id: string;
-  displayName: string | null;
-  avatarUrl: string | null;
-  preferences: {
-    theme?: "light" | "dark" | "system";
-    defaultModel?: string;
-  } | null;
-};
+const profileUrl = "/api/settings/profile";
+const avatarTypes = ["image/jpeg", "image/png", "image/webp"];
+type Profile = Pick<
+  UserProfile,
+  "id" | "displayName" | "avatarUrl" | "preferences"
+>;
 
 export default function GeneralSettingsPage() {
-  const { data: profile, mutate } = useSWR<ProfileData>(
-    "/api/settings/profile",
-    fetcher
-  );
-  const { data: models } = useSWR<ChatModel[]>("/api/settings/models", fetcher);
-  const { setTheme, theme: currentTheme } = useTheme();
+  const {
+    data: profile,
+    error,
+    isLoading,
+    mutate,
+  } = useSWR(profileUrl, requestSettings<Profile>);
+  const {
+    data: models,
+    isLoading: loadingModels,
+    mutate: reloadModels,
+  } = useSWR("/api/settings/models", requestSettings<ChatModel[]>);
+  const { setTheme, theme } = useTheme();
+  const [name, setName] = useState<string | null>(null);
+  const [saving, setSaving] = useState<
+    "name" | "avatar" | "theme" | "defaultModel" | null
+  >(null);
+  const [failedAvatar, setFailedAvatar] = useState<string | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
 
-  const [displayName, setDisplayName] = useState<string | null>(null);
-  const [saving, setSaving] = useState(false);
-  const [uploadingAvatar, setUploadingAvatar] = useState(false);
-  const fileInputRef = useRef<HTMLInputElement>(null);
-
-  const effectiveDisplayName = displayName ?? profile?.displayName ?? "";
-  const effectiveTheme =
-    profile?.preferences?.theme ??
-    (currentTheme as "light" | "dark" | "system") ??
-    "system";
-  const effectiveDefaultModel =
-    profile?.preferences?.defaultModel ?? models?.[0]?.id ?? "";
-
-  async function handleSaveProfile() {
-    setSaving(true);
-    try {
-      await fetch("/api/settings/profile", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ displayName: effectiveDisplayName }),
-      });
-      await mutate();
-      toast({ type: "success", description: "Profile saved" });
-    } catch {
-      toast({ type: "error", description: "Failed to save profile" });
-    } finally {
-      setSaving(false);
-    }
+  if (isLoading && !profile) {
+    return (
+      <p aria-live="polite" className="text-muted-foreground text-sm">
+        正在读取个人设置…
+      </p>
+    );
+  }
+  if (!profile?.id) {
+    return (
+      <div className="space-y-4">
+        <p className="text-sm" role="alert">
+          {errorMessage(error, "暂时无法读取个人设置，请检查网络后重试。")}
+        </p>
+        <Button
+          className="min-h-11"
+          onClick={() => mutate()}
+          type="button"
+          variant="outline"
+        >
+          重新加载
+        </Button>
+      </div>
+    );
   }
 
-  async function handleAvatarUpload(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) {
+  const busy = saving !== null;
+  const currentName = profile.displayName ?? "";
+  const defaultId = profile.preferences?.defaultModel;
+  const available = Array.isArray(models)
+    ? models.filter((model) => model.id !== READER_ID)
+    : [];
+  const selected = available.find((model) => model.id === defaultId);
+
+  async function saveName(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (name === null || busy) {
       return;
     }
-    setUploadingAvatar(true);
+    setSaving("name");
     try {
-      const formData = new FormData();
-      formData.append("file", file);
-      const res = await fetch("/api/settings/avatar", {
-        method: "POST",
-        body: formData,
+      const saved = await requestSettings<Profile>(profileUrl, "PATCH", {
+        displayName: name.trim(),
       });
-      if (!res.ok) {
-        const data = await res.json();
-        toast({ type: "error", description: data.error ?? "Upload failed" });
-        return;
-      }
-      await mutate();
-      toast({ type: "success", description: "Avatar updated" });
-    } catch {
-      toast({ type: "error", description: "Upload failed" });
+      await mutate(saved, { revalidate: false });
+      setName(null);
+      toast({ type: "success", description: "已保存昵称。" });
+    } catch (cause) {
+      toast({
+        type: "error",
+        description: errorMessage(cause, "昵称保存失败，请重试。"),
+      });
     } finally {
-      setUploadingAvatar(false);
+      setSaving(null);
     }
   }
 
-  async function handlePreferenceChange(
-    key: "theme" | "defaultModel",
-    value: string
-  ) {
-    if (key === "theme") {
-      setTheme(value);
+  async function uploadAvatar(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.currentTarget.files?.[0];
+    event.currentTarget.value = "";
+    if (!file || busy) {
+      return;
     }
-    try {
-      await fetch("/api/settings/profile", {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          preferences: { [key]: value },
-        }),
+    if (
+      !avatarTypes.includes(file.type) ||
+      !file.size ||
+      file.size > 2 * 1024 * 1024
+    ) {
+      toast({
+        type: "error",
+        description: "请选择不超过 2 MB 的 JPEG、PNG 或 WebP 图片。",
       });
-      await mutate();
-    } catch {
-      toast({ type: "error", description: "Failed to save preference" });
+      return;
+    }
+    setSaving("avatar");
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const saved = await requestSettings<{ url: string }>(
+        "/api/settings/avatar",
+        "POST",
+        form
+      );
+      await mutate(
+        (previous) => previous && { ...previous, avatarUrl: saved.url },
+        { revalidate: false }
+      );
+      setFailedAvatar(null);
+      toast({ type: "success", description: "已更新头像。" });
+    } catch (cause) {
+      toast({
+        type: "error",
+        description: errorMessage(
+          cause,
+          "头像上传失败，请稍后重试或联系站点管理员确认图片存储配置。"
+        ),
+      });
+    } finally {
+      setSaving(null);
     }
   }
 
-  const avatarSrc =
-    profile?.avatarUrl ??
-    `https://avatar.vercel.sh/${profile?.id ?? "default"}`;
+  async function savePreference(key: "theme" | "defaultModel", value: string) {
+    if (busy || !value || value === READER_ID) {
+      return;
+    }
+    setSaving(key);
+    try {
+      const saved = await requestSettings<Profile>(profileUrl, "PATCH", {
+        preferences: { [key]: value },
+      });
+      await mutate(saved, { revalidate: false });
+      if (key === "theme") {
+        setTheme(value);
+      } else {
+        // Chat pages prefer the last local selection over the profile default.
+        try {
+          await saveChatModelAsCookie(value);
+        } catch {
+          toast({
+            type: "error",
+            description:
+              "默认模型已保存。请返回聊天，在这台设备上手动选择一次。",
+          });
+          return;
+        }
+      }
+      toast({
+        type: "success",
+        description: key === "theme" ? "已更换主题。" : "已更新默认模型。",
+      });
+    } catch (cause) {
+      toast({
+        type: "error",
+        description: errorMessage(cause, "偏好设置保存失败，请重新选择。"),
+      });
+    } finally {
+      setSaving(null);
+    }
+  }
 
   return (
-    <div className="max-w-xl space-y-10">
-      <div>
-        <h2 className="font-semibold text-lg">General</h2>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Manage your profile and preferences.
-        </p>
-      </div>
-
+    <div className="space-y-8">
       <section className="space-y-5">
-        <h3 className="font-medium text-sm text-muted-foreground uppercase tracking-wide">
-          Profile
-        </h3>
-
-        <div className="flex items-center gap-6">
-          <button
-            className="group relative shrink-0"
-            onClick={() => fileInputRef.current?.click()}
-            type="button"
-          >
+        <h2 className="font-semibold text-lg">个人资料</h2>
+        <div className="flex items-center gap-4">
+          {profile.avatarUrl && failedAvatar !== profile.avatarUrl ? (
             <Image
-              alt="Avatar"
-              className="rounded-full object-cover"
-              height={64}
-              src={avatarSrc}
-              width={64}
+              alt="当前头像"
+              className="size-14 shrink-0 rounded-full object-cover"
+              height={56}
+              onError={() => setFailedAvatar(profile.avatarUrl)}
+              src={profile.avatarUrl}
+              width={56}
             />
-            <div className="absolute inset-0 flex items-center justify-center rounded-full bg-black/40 opacity-0 transition-opacity group-hover:opacity-100">
-              <span className="text-xs font-medium text-white">
-                {uploadingAvatar ? "..." : "Edit"}
-              </span>
-            </div>
+          ) : (
+            <span className="flex size-14 shrink-0 items-center justify-center rounded-full bg-muted text-muted-foreground">
+              <UserRound aria-hidden className="size-6" />
+            </span>
+          )}
+          <div className="space-y-2">
             <input
-              accept="image/jpeg,image/png,image/webp"
+              accept={avatarTypes.join(",")}
+              aria-label="选择头像图片"
               className="hidden"
-              onChange={handleAvatarUpload}
-              ref={fileInputRef}
+              onChange={uploadAvatar}
+              ref={fileInput}
               type="file"
             />
-          </button>
-
-          <div className="flex flex-1 flex-col gap-2">
-            <label className="text-sm font-medium" htmlFor="displayName">
-              Display Name
-            </label>
-            <input
-              className="rounded-lg border border-input bg-transparent px-3 py-2 text-sm outline-none transition-colors focus:border-ring dark:focus:border-ring"
+            <Button
+              className="min-h-11"
+              disabled={busy}
+              onClick={() => fileInput.current?.click()}
+              type="button"
+              variant="outline"
+            >
+              {saving === "avatar"
+                ? "正在上传…"
+                : profile.avatarUrl
+                  ? "更换头像"
+                  : "上传头像"}
+            </Button>
+            <p className="text-muted-foreground text-xs leading-5">
+              头像使用公开链接。支持 JPEG、PNG、WebP，最大 2 MB。
+            </p>
+          </div>
+        </div>
+        <form className="space-y-2" onSubmit={saveName}>
+          <label className="font-medium text-sm" htmlFor="displayName">
+            昵称
+          </label>
+          <div className="flex flex-wrap gap-3">
+            <Input
+              autoComplete="nickname"
+              className="h-11 min-w-0 flex-1"
+              disabled={busy}
               id="displayName"
               maxLength={100}
-              onChange={(e) => setDisplayName(e.target.value)}
-              placeholder="Enter your display name"
-              value={effectiveDisplayName}
+              onChange={(event) => setName(event.target.value)}
+              placeholder="在侧边栏显示的名称"
+              value={name ?? currentName}
             />
+            <Button
+              className={primaryStyle}
+              disabled={busy || (name ?? currentName).trim() === currentName}
+              type="submit"
+            >
+              {saving === "name" ? "正在保存…" : "保存昵称"}
+            </Button>
           </div>
-        </div>
-
-        <div className="flex justify-end">
-          <Button disabled={saving} onClick={handleSaveProfile} size="sm">
-            {saving ? "Saving..." : "Save"}
-          </Button>
-        </div>
+        </form>
       </section>
 
-      <section className="space-y-5">
-        <h3 className="font-medium text-sm text-muted-foreground uppercase tracking-wide">
-          Preferences
-        </h3>
-
-        <div className="space-y-5">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-sm font-medium">Theme</p>
-              <p className="text-xs text-muted-foreground">
-                Choose your preferred theme
-              </p>
-            </div>
+      <section className="space-y-5 border-t pt-6">
+        <h2 className="font-semibold text-lg">使用偏好</h2>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <label className="font-medium text-sm" htmlFor="theme">
+            显示主题
+          </label>
+          <div className="w-40 max-w-full">
             <select
-              className="cursor-pointer rounded-lg border border-input bg-transparent px-3 py-1.5 text-sm outline-none"
-              onChange={(e) => handlePreferenceChange("theme", e.target.value)}
-              value={effectiveTheme}
+              className={selectStyle}
+              disabled={busy}
+              id="theme"
+              onChange={(event) => savePreference("theme", event.target.value)}
+              value={theme ?? profile.preferences?.theme ?? "system"}
             >
-              <option value="system">System</option>
-              <option value="light">Light</option>
-              <option value="dark">Dark</option>
+              <option value="system">跟随系统</option>
+              <option value="light">浅色</option>
+              <option value="dark">深色</option>
             </select>
           </div>
-
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-sm font-medium">Default Model</p>
-              <p className="text-xs text-muted-foreground">
-                Used for new conversations
+        </div>
+        <div className="space-y-2">
+          <h3 className="font-medium text-sm" id="default-model-label">
+            默认模型
+          </h3>
+          {loadingModels && !models ? (
+            <p aria-live="polite" className="text-muted-foreground text-sm">
+              正在读取可用模型…
+            </p>
+          ) : Array.isArray(models) ? (
+            available.length ? (
+              <>
+                <select
+                  aria-describedby="default-model-hint"
+                  aria-labelledby="default-model-label"
+                  className={selectStyle}
+                  disabled={busy}
+                  onChange={(event) =>
+                    savePreference("defaultModel", event.target.value)
+                  }
+                  value={selected?.id ?? ""}
+                >
+                  <option disabled value="">
+                    {defaultId ? "原模型不可用，请重新选择" : "请选择默认模型"}
+                  </option>
+                  {available.map((model) => (
+                    <option key={model.id} value={model.id}>
+                      {model.name} · {model.provider}
+                    </option>
+                  ))}
+                </select>
+                <p
+                  className="text-muted-foreground text-xs leading-5"
+                  id="default-model-hint"
+                >
+                  默认模型可用于生成对话标题和文档。聊天中手动切换模型后，这台设备会优先使用最近的选择。
+                </p>
+              </>
+            ) : (
+              <p className="text-muted-foreground text-sm leading-6">
+                暂无已启用的模型。你仍可用「资料直查」检索原文。
               </p>
+            )
+          ) : (
+            <div className="flex flex-wrap items-center gap-3">
+              <p className="text-muted-foreground text-sm" role="alert">
+                暂时无法读取可用模型。
+              </p>
+              <Button
+                className="min-h-11"
+                onClick={() => reloadModels()}
+                type="button"
+                variant="outline"
+              >
+                重试
+              </Button>
             </div>
-            <select
-              className="cursor-pointer rounded-lg border border-input bg-transparent px-3 py-1.5 text-sm outline-none"
-              onChange={(e) =>
-                handlePreferenceChange("defaultModel", e.target.value)
-              }
-              value={effectiveDefaultModel}
-            >
-              {(models ?? []).map((model) => (
-                <option key={model.id} value={model.id}>
-                  {model.name}
-                </option>
-              ))}
-            </select>
-          </div>
+          )}
+          <Link
+            className="inline-flex min-h-11 items-center rounded-md font-medium text-sm text-teal-800 underline-offset-4 hover:underline dark:text-teal-300"
+            href="/settings/providers"
+          >
+            {available.length ? "管理模型服务" : "连接模型"}
+          </Link>
         </div>
       </section>
     </div>

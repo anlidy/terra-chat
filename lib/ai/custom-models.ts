@@ -12,6 +12,7 @@ export async function getCustomModelsForUser(
     id: `${provider.id}/${model.modelId}`,
     name: model.displayName,
     provider: provider.name,
+    supportsThinking: provider.format !== "openai-chat",
     description: `via ${provider.name}`,
   }));
 }

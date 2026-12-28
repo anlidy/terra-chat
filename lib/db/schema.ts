@@ -240,7 +240,9 @@ export const customProvider = pgTable("CustomProvider", {
   name: varchar("name", { length: 100 }).notNull(),
   baseUrl: text("baseUrl").notNull(),
   apiKey: text("apiKey").notNull(),
-  format: varchar("format", { enum: ["openai", "anthropic", "alibaba"] })
+  format: varchar("format", {
+    enum: ["openai", "openai-chat", "anthropic", "alibaba"],
+  })
     .notNull()
     .default("openai"),
   isEnabled: boolean("isEnabled").notNull().default(true),

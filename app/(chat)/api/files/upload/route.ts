@@ -4,23 +4,34 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 
 import { auth } from "@/app/(auth)/auth";
+import { entitlementsByUserType } from "@/lib/ai/entitlements";
 import {
   findReusableDocumentResource,
   getChatById,
   getProjectById,
+  insertDocumentResource,
   linkResourceToCollection,
   saveChat,
 } from "@/lib/db/queries";
 import { deleteDocumentBlob } from "@/lib/document-blob";
+import { ChatbotError } from "@/lib/errors";
 import { RAG_PIPELINE_VERSION } from "@/lib/rag/config";
 import { ingest } from "@/lib/rag/ingest";
+import { buildSearchText } from "@/lib/rag/search-text";
+import {
+  isTextFile,
+  splitTextDocument,
+  TEXT_MEDIA_TYPES,
+  TEXT_PIPELINE_VERSION,
+  TEXT_STORAGE,
+} from "@/lib/rag/text-document";
 
 const DOCUMENT_TYPES = [
   "application/pdf",
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
   "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-  "text/plain",
+  ...TEXT_MEDIA_TYPES,
 ];
 
 const FileSchema = z.object({
@@ -37,10 +48,10 @@ const FileSchema = z.object({
           "image/gif",
           "image/webp",
           ...DOCUMENT_TYPES,
-        ].includes(file.type),
+        ].includes(file.type) || isTextFile(file),
       {
         message:
-          "File type should be JPEG, PNG, GIF, WebP, PDF, DOCX, XLSX, PPTX, or TXT",
+          "File type should be JPEG, PNG, GIF, WebP, PDF, DOCX, XLSX, PPTX, TXT, or Markdown",
       }
     ),
 });
@@ -63,14 +74,20 @@ export async function POST(request: Request) {
 
   try {
     const formData = await request.formData();
-    const file = formData.get("file") as Blob;
+    const file = formData.get("file");
     const chatId = formData.get("chatId") as string | null;
     const projectId = formData.get("projectId") as string | null;
 
-    if (!file) {
+    if (!(file instanceof File)) {
       return NextResponse.json({ error: "No file uploaded" }, { status: 400 });
     }
 
+    if (chatId && projectId) {
+      return NextResponse.json(
+        { error: "Select one upload destination." },
+        { status: 400 }
+      );
+    }
     if (chatId || projectId) {
       const validatedRequest = RequestSchema.safeParse({
         chatId: chatId ?? undefined,
@@ -93,9 +110,47 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: errorMessage }, { status: 400 });
     }
 
-    const filename = (formData.get("file") as File).name;
+    const filename = file.name.slice(0, 180);
     const fileBuffer = await file.arrayBuffer();
-    const isDocument = DOCUMENT_TYPES.includes(file.type);
+    const textFile = isTextFile(file);
+    const isDocument = textFile || DOCUMENT_TYPES.includes(file.type);
+    const guest = session.user.type === "guest";
+    if (guest && !textFile) {
+      return NextResponse.json(
+        {
+          error:
+            "访客可上传 TXT 和 Markdown 文件。图片和其他文档请登录后上传。",
+        },
+        { status: 403 }
+      );
+    }
+    const readerMode = guest || formData.get("mode") === "reader";
+    if (readerMode && !textFile) {
+      return NextResponse.json(
+        { error: "资料直查支持 TXT 和 Markdown 文件。" },
+        { status: 400 }
+      );
+    }
+    const useTextStore =
+      textFile &&
+      (readerMode ||
+        !process.env.PRIVATE_BLOB_READ_WRITE_TOKEN ||
+        !process.env.ZHIPU_API_KEY ||
+        file.type !== "text/plain");
+    let textChunks: string[] | undefined;
+    if (useTextStore) {
+      try {
+        textChunks = splitTextDocument(fileBuffer);
+      } catch (error) {
+        return NextResponse.json(
+          {
+            error:
+              error instanceof Error ? error.message : "Invalid text file.",
+          },
+          { status: 400 }
+        );
+      }
+    }
     let collectionId: string | null = null;
     if (isDocument && !(chatId || projectId)) {
       return NextResponse.json(
@@ -145,10 +200,12 @@ export async function POST(request: Request) {
       const reusable = await findReusableDocumentResource({
         userId: session.user.id,
         contentHash,
-        pipelineVersion: RAG_PIPELINE_VERSION,
+        pipelineVersion: useTextStore
+          ? TEXT_PIPELINE_VERSION
+          : RAG_PIPELINE_VERSION,
       });
       if (reusable) {
-        await linkResourceToCollection({
+        const attached = await linkResourceToCollection({
           userId: session.user.id,
           collectionId,
           resourceId: reusable.id,
@@ -156,16 +213,45 @@ export async function POST(request: Request) {
         return NextResponse.json({
           url: `/api/resources/${reusable.id}/content`,
           pathname: filename,
-          contentType: file.type,
+          contentType: useTextStore ? "text/plain" : file.type,
           isDocument: true,
           resourceId: reusable.id,
           collectionId,
           status: "ready",
           deduplicated: true,
+          alreadyAttached: !attached,
         });
       }
     }
 
+    if (textChunks && contentHash && collectionId) {
+      const { resource } = await insertDocumentResource({
+        userId: session.user.id,
+        collectionId,
+        fileName: filename,
+        fileUrl: TEXT_STORAGE,
+        resourceLimit:
+          entitlementsByUserType[session.user.type].maxStoredDocuments,
+        fileType: "txt",
+        mimeType: "text/plain",
+        fileSize: file.size,
+        contentHash,
+        pipelineVersion: TEXT_PIPELINE_VERSION,
+        textChunks: textChunks.map((content) => ({
+          content,
+          searchText: buildSearchText(content),
+        })),
+      });
+      return NextResponse.json({
+        url: `/api/resources/${resource.id}/content`,
+        pathname: filename,
+        contentType: "text/plain",
+        isDocument: true,
+        resourceId: resource.id,
+        collectionId,
+        status: "ready",
+      });
+    }
     const pathname = `${session.user.id}/${crypto.randomUUID()}-${filename}`;
     const privateBlobToken = process.env.PRIVATE_BLOB_READ_WRITE_TOKEN;
     if (isDocument && !privateBlobToken) {
@@ -231,6 +317,12 @@ export async function POST(request: Request) {
 
     return NextResponse.json(data);
   } catch (error) {
+    if (error instanceof ChatbotError && error.type === "rate_limit") {
+      return NextResponse.json(
+        { error: "访客资料数量已达上限。请移除不再需要的文件后重试。" },
+        { status: 429 }
+      );
+    }
     console.error("[Upload Error]", error);
     return NextResponse.json(
       { error: "Failed to process request" },

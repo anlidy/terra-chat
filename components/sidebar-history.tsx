@@ -138,7 +138,7 @@ export function SidebarHistory({ user }: { user: User | undefined }) {
     });
 
     toast.promise(deletePromise, {
-      loading: "Deleting chat...",
+      loading: "正在删除对话…",
       success: () => {
         mutate((chatHistories) => {
           if (chatHistories) {
@@ -156,19 +156,19 @@ export function SidebarHistory({ user }: { user: User | undefined }) {
           router.refresh();
         }
 
-        return "Chat deleted successfully";
+        return "对话已删除";
       },
-      error: "Failed to delete chat",
+      error: "对话删除失败，请稍后重试。",
     });
   };
 
   if (!user) {
     return (
       <SidebarGroup>
-        <SidebarGroupLabel>Chats</SidebarGroupLabel>
+        <SidebarGroupLabel>历史对话</SidebarGroupLabel>
         <SidebarGroupContent>
-          <div className="flex w-full flex-row items-center justify-center gap-2 px-2 text-sm text-sidebar-foreground/50">
-            Login to save and revisit previous chats!
+          <div className="px-2 py-1 text-sidebar-foreground/60 text-xs">
+            登录后可保存和查看历史对话。
           </div>
         </SidebarGroupContent>
       </SidebarGroup>
@@ -178,10 +178,8 @@ export function SidebarHistory({ user }: { user: User | undefined }) {
   if (isLoading) {
     return (
       <SidebarGroup>
-        <SidebarGroupLabel>Chats</SidebarGroupLabel>
-        <div className="px-2 py-1 text-sidebar-foreground/50 text-xs">
-          Today
-        </div>
+        <SidebarGroupLabel>历史对话</SidebarGroupLabel>
+        <div className="px-2 py-1 text-sidebar-foreground/50 text-xs">今天</div>
         <SidebarGroupContent>
           <div className="flex flex-col">
             {[44, 32, 28, 64, 52].map((item) => (
@@ -208,10 +206,10 @@ export function SidebarHistory({ user }: { user: User | undefined }) {
   if (hasEmptyChatHistory) {
     return (
       <SidebarGroup>
-        <SidebarGroupLabel>Chats</SidebarGroupLabel>
+        <SidebarGroupLabel>历史对话</SidebarGroupLabel>
         <SidebarGroupContent>
-          <div className="flex w-full flex-row items-center justify-center gap-2 px-2 text-sm text-sidebar-foreground/50">
-            Your conversations will appear here once you start chatting!
+          <div className="px-2 py-1 text-sidebar-foreground/60 text-xs">
+            发出第一条消息后，对话会显示在这里。
           </div>
         </SidebarGroupContent>
       </SidebarGroup>
@@ -221,7 +219,7 @@ export function SidebarHistory({ user }: { user: User | undefined }) {
   return (
     <>
       <SidebarGroup>
-        <SidebarGroupLabel>Chats</SidebarGroupLabel>
+        <SidebarGroupLabel>历史对话</SidebarGroupLabel>
         <SidebarGroupContent>
           <SidebarMenu>
             {paginatedChatHistories &&
@@ -237,7 +235,7 @@ export function SidebarHistory({ user }: { user: User | undefined }) {
                     {groupedChats.today.length > 0 && (
                       <div>
                         <div className="px-2 py-1 text-sidebar-foreground/50 text-xs">
-                          Today
+                          今天
                         </div>
                         {groupedChats.today.map((chat) => (
                           <ChatItem
@@ -257,7 +255,7 @@ export function SidebarHistory({ user }: { user: User | undefined }) {
                     {groupedChats.yesterday.length > 0 && (
                       <div>
                         <div className="px-2 py-1 text-sidebar-foreground/50 text-xs">
-                          Yesterday
+                          昨天
                         </div>
                         {groupedChats.yesterday.map((chat) => (
                           <ChatItem
@@ -277,7 +275,8 @@ export function SidebarHistory({ user }: { user: User | undefined }) {
                     {groupedChats.lastWeek.length > 0 && (
                       <div>
                         <button
-                          className="flex w-full items-center gap-1 px-2 py-1 text-sidebar-foreground/50 text-xs hover:text-sidebar-foreground/70 transition-colors"
+                          aria-expanded={!isRecentsCollapsed}
+                          className="flex min-h-11 w-full items-center gap-1 px-2 py-1 text-sidebar-foreground/50 text-xs transition-colors hover:text-sidebar-foreground/70 md:min-h-0"
                           onClick={() =>
                             setIsRecentsCollapsed(!isRecentsCollapsed)
                           }
@@ -288,7 +287,7 @@ export function SidebarHistory({ user }: { user: User | undefined }) {
                           ) : (
                             <ChevronDown className="size-3" />
                           )}
-                          Recents
+                          近 7 天
                         </button>
                         {!isRecentsCollapsed &&
                           groupedChats.lastWeek.map((chat) => (
@@ -309,7 +308,7 @@ export function SidebarHistory({ user }: { user: User | undefined }) {
                     {groupedChats.lastMonth.length > 0 && (
                       <div>
                         <div className="px-2 py-1 text-sidebar-foreground/50 text-xs">
-                          Last 30 days
+                          近一个月
                         </div>
                         {groupedChats.lastMonth.map((chat) => (
                           <ChatItem
@@ -329,7 +328,7 @@ export function SidebarHistory({ user }: { user: User | undefined }) {
                     {groupedChats.older.length > 0 && (
                       <div>
                         <div className="px-2 py-1 text-sidebar-foreground/50 text-xs">
-                          Older than last month
+                          更早
                         </div>
                         {groupedChats.older.map((chat) => (
                           <ChatItem
@@ -363,7 +362,7 @@ export function SidebarHistory({ user }: { user: User | undefined }) {
               <div className="animate-spin">
                 <LoaderIcon />
               </div>
-              <div>Loading Chats...</div>
+              <div>正在加载对话…</div>
             </div>
           )}
         </SidebarGroupContent>
@@ -372,16 +371,15 @@ export function SidebarHistory({ user }: { user: User | undefined }) {
       <AlertDialog onOpenChange={setShowDeleteDialog} open={showDeleteDialog}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>Are you absolutely sure?</AlertDialogTitle>
+            <AlertDialogTitle>删除这段对话？</AlertDialogTitle>
             <AlertDialogDescription>
-              This action cannot be undone. This will permanently delete your
-              chat and remove it from our servers.
+              对话中的所有消息都将永久删除，无法恢复。
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogCancel>取消</AlertDialogCancel>
             <AlertDialogAction onClick={handleDelete}>
-              Continue
+              删除对话
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

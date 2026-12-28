@@ -44,7 +44,11 @@ const PureChatItem = ({
   const [isRenaming, setIsRenaming] = useState(false);
   const [showMoveDialog, setShowMoveDialog] = useState(false);
   const [isMoving, setIsMoving] = useState(false);
-  const { data: projectsData } = useSWR<{ projects: Project[] }>(
+  const {
+    data: projectsData,
+    isLoading: loadingProjects,
+    error: projectError,
+  } = useSWR<{ projects: Project[] }>(
     showMoveDialog ? "/api/projects" : null,
     fetcher
   );
@@ -70,12 +74,12 @@ const PureChatItem = ({
       });
 
       if (!response.ok) {
-        throw new Error("Failed to rename chat");
+        throw new Error("对话重命名失败，请稍后重试。");
       }
 
       toast({
         type: "success",
-        description: "Chat renamed successfully",
+        description: "对话标题已更新",
       });
 
       // Refresh the page to update the chat list
@@ -83,7 +87,7 @@ const PureChatItem = ({
     } catch (_error) {
       toast({
         type: "error",
-        description: "Failed to rename chat",
+        description: "对话重命名失败，请稍后重试。",
       });
     } finally {
       setIsRenaming(false);
@@ -100,18 +104,16 @@ const PureChatItem = ({
         body: JSON.stringify({ projectId }),
       });
       if (!response.ok) {
-        throw new Error("Failed to move chat");
+        throw new Error("对话移动失败，请稍后重试。");
       }
       toast({
         type: "success",
-        description: projectId
-          ? "Chat moved to project"
-          : "Chat moved to independent chats",
+        description: projectId ? "对话已移入项目" : "对话已移回历史对话",
       });
       setShowMoveDialog(false);
       window.location.reload();
     } catch (_error) {
-      toast({ type: "error", description: "Failed to move chat" });
+      toast({ type: "error", description: "对话移动失败，请稍后重试。" });
     } finally {
       setIsMoving(false);
     }
@@ -122,7 +124,7 @@ const PureChatItem = ({
       <SidebarMenuItem>
         <SidebarMenuButton asChild isActive={isActive}>
           <Link href={`/chat/${chat.id}`} onClick={() => setOpenMobile(false)}>
-            <span>{chat.title}</span>
+            <span>{chat.title === "New chat" ? "新对话" : chat.title}</span>
           </Link>
         </SidebarMenuButton>
 
@@ -133,7 +135,7 @@ const PureChatItem = ({
               showOnHover={!isActive}
             >
               <MoreHorizontalIcon />
-              <span className="sr-only">More</span>
+              <span className="sr-only">更多操作</span>
             </SidebarMenuAction>
           </DropdownMenuTrigger>
 
@@ -146,21 +148,21 @@ const PureChatItem = ({
               }}
             >
               <PencilEditIcon />
-              <span>Rename</span>
+              <span>重命名</span>
             </DropdownMenuItem>
             <DropdownMenuItem
               className="cursor-pointer"
               onSelect={() => setShowMoveDialog(true)}
             >
               <FolderInput />
-              <span>Move to project</span>
+              <span>移入项目</span>
             </DropdownMenuItem>
             <DropdownMenuItem
               className="cursor-pointer text-destructive focus:bg-destructive/15 focus:text-destructive dark:text-red-500"
               onSelect={() => onDelete(chat.id)}
             >
               <TrashIcon />
-              <span>Delete</span>
+              <span>删除</span>
             </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
@@ -169,19 +171,22 @@ const PureChatItem = ({
       <Dialog onOpenChange={setShowRenameDialog} open={showRenameDialog}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Rename Chat</DialogTitle>
-            <DialogDescription>
-              Enter a new title for this chat conversation.
-            </DialogDescription>
+            <DialogTitle>重命名对话</DialogTitle>
+            <DialogDescription>输入新的对话标题。</DialogDescription>
           </DialogHeader>
           <Input
+            aria-label="对话标题"
             onChange={(e) => setNewTitle(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") {
+              if (
+                e.key === "Enter" &&
+                !e.nativeEvent.isComposing &&
+                !isRenaming
+              ) {
                 handleRename();
               }
             }}
-            placeholder="Chat title"
+            placeholder="对话标题"
             value={newTitle}
           />
           <DialogFooter>
@@ -190,10 +195,10 @@ const PureChatItem = ({
               onClick={() => setShowRenameDialog(false)}
               variant="outline"
             >
-              Cancel
+              取消
             </Button>
             <Button disabled={isRenaming} onClick={handleRename}>
-              {isRenaming ? "Renaming..." : "Rename"}
+              {isRenaming ? "正在保存…" : "保存"}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -202,10 +207,9 @@ const PureChatItem = ({
       <Dialog onOpenChange={setShowMoveDialog} open={showMoveDialog}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Move chat</DialogTitle>
+            <DialogTitle>移动对话</DialogTitle>
             <DialogDescription>
-              Project chats can search that project's knowledge files. This
-              chat's existing attachments stay with the chat.
+              移入项目后，这段对话可以检索项目资料，原有附件也会保留。
             </DialogDescription>
           </DialogHeader>
           <div className="max-h-72 space-y-1 overflow-y-auto">
@@ -216,7 +220,7 @@ const PureChatItem = ({
                 onClick={() => moveChat(null)}
                 variant="ghost"
               >
-                Independent chats
+                移出项目
               </Button>
             )}
             {projectsData?.projects
@@ -229,18 +233,28 @@ const PureChatItem = ({
                   onClick={() => moveChat(project.id)}
                   variant="ghost"
                 >
-                  {project.name}
+                  <span className="truncate">{project.name}</span>
                 </Button>
               ))}
+            {loadingProjects && (
+              <p className="py-6 text-center text-muted-foreground text-sm">
+                正在加载项目…
+              </p>
+            )}
+            {projectError && !projectsData && (
+              <p className="py-6 text-center text-destructive text-sm">
+                项目加载失败，请关闭后重试。
+              </p>
+            )}
             {projectsData?.projects.length === 0 && (
               <p className="py-6 text-center text-muted-foreground text-sm">
-                Create a project before moving this chat.
+                请先在侧栏创建项目，再移入这段对话。
               </p>
             )}
           </div>
           <DialogFooter>
             <Button onClick={() => setShowMoveDialog(false)} variant="outline">
-              Keep chat here
+              取消
             </Button>
           </DialogFooter>
         </DialogContent>

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { RetrievalCaseResult } from "../src/metrics";
+import { replayThresholds } from "../src/replay-thresholds";
 import {
   buildRetrievalReport,
   buildThresholdSweep,
@@ -251,7 +252,9 @@ test("summary reports stage latency and an empty lexical branch", () => {
           embedMs: 300,
           lexicalMs: 7,
           lexicalCount: 3,
-          lexicalError: "boom",
+          lexicalError: "lexical_failed",
+          vectorError: "embedding_timeout",
+          rerankError: "rerank_failed",
         },
       },
     ],
@@ -276,8 +279,81 @@ test("summary reports stage latency and an empty lexical branch", () => {
   assert.equal(report.summary.stageLatencyMs.rerank, null);
   assert.equal(report.summary.lexicalEmptyRate, 0.5);
   assert.equal(report.summary.lexicalErrorCount, 1);
+  assert.equal(report.summary.errorCount, 0);
+  assert.equal(report.summary.vectorErrorCount, 1);
+  assert.equal(report.summary.rerankErrorCount, 1);
+  assert.equal(report.summary.incompleteCount, 1);
   const markdown = renderMarkdownReport(report);
   assert.match(markdown, /P95 is the slowest single case/u);
   assert.match(markdown, /lexical branch failed on 1 cases/u);
+  assert.match(markdown, /vector branch failed on 1 cases/u);
+  assert.match(markdown, /not a valid baseline/u);
   assert.match(markdown, /Timed runs per case: 3/u);
+});
+
+test("degraded runs cannot be used for threshold calibration", () => {
+  const hit = scored("a", true, [[0.75, true]]);
+  assert.equal(
+    buildThresholdSweep(
+      [{ ...hit, diagnostics: { vectorError: "embedding_timeout" } }],
+      null
+    ),
+    null
+  );
+  assert.equal(
+    buildThresholdSweep([{ ...hit, error: "unavailable" }], null),
+    null
+  );
+});
+
+test("replay pools question counts and refuses incompatible or filtered inputs", () => {
+  const report = (dataset: string, cases: RetrievalCaseResult[]) =>
+    buildRetrievalReport(cases, {
+      dataset,
+      strategy: "hybrid-rerank",
+      k: 5,
+      generatedAt: "2026-10-07T00:00:00.000Z",
+      sourceRevision: "revision",
+      caseSetHash: dataset,
+      corpusHash: dataset,
+      pipelineVersion: "v2",
+      embeddingModel: null,
+      rerankerAttempts: [],
+      rerankers: ["aliyun/qwen3-rerank"],
+      minRelevance: null,
+      evidenceMatcher: "test",
+      repeat: 1,
+    });
+  const a = report("a", [scored("one", true, [[0.5, true]])]);
+  const b = report("b", [
+    scored("two", true, [[0.2, true]]),
+    scored("three", false, [[0.7, false]]),
+    scored("four", true, [[0.4, false]]),
+  ]);
+  const rows = replayThresholds([a, b]);
+  assert.deepEqual(
+    rows.find((row) => row.threshold === 0.5),
+    {
+      threshold: 0.5,
+      kept: 2,
+      relevant: 1,
+      hits: 1,
+      answerable: 3,
+      falseRetrievals: 1,
+      unanswerable: 1,
+    }
+  );
+  assert.throws(() => replayThresholds([a, a]), /Duplicate/);
+  assert.throws(
+    () => replayThresholds([a, { ...b, metadata: { ...b.metadata, k: 3 } }]),
+    /Incompatible/
+  );
+  assert.throws(
+    () =>
+      replayThresholds([
+        { ...a, metadata: { ...a.metadata, minRelevance: 0.2 } },
+      ]),
+    /unfiltered/
+  );
+  assert.throws(() => replayThresholds([{ ...a, cases: [] }]), /complete/);
 });

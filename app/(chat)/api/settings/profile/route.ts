@@ -1,4 +1,5 @@
 import { auth } from "@/app/(auth)/auth";
+import { enabledConnection } from "@/lib/ai/providers";
 import { getUserProfile, upsertUserProfile } from "@/lib/db/queries";
 import { ChatbotError } from "@/lib/errors";
 import { updateProfileSchema } from "@/lib/settings-schemas";
@@ -39,6 +40,12 @@ export async function PATCH(request: Request) {
   }
 
   const { displayName, preferences } = parsed.data;
+  if (
+    preferences?.defaultModel &&
+    !(await enabledConnection(preferences.defaultModel, session.user.id))
+  ) {
+    return new ChatbotError("bad_request:api").toResponse();
+  }
   const existing = await getUserProfile({ userId: session.user.id });
 
   const mergedPreferences = preferences

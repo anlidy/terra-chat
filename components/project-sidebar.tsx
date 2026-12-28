@@ -93,7 +93,7 @@ export function ProjectSidebar({ user }: { user: User | undefined }) {
         body: JSON.stringify({ name: trimmedName }),
       });
       if (!response.ok) {
-        throw new Error("We couldn't create the project. Please try again.");
+        throw new Error("项目创建失败，请稍后重试。");
       }
       const result = (await response.json()) as { project: Project };
       await mutate();
@@ -106,7 +106,7 @@ export function ProjectSidebar({ user }: { user: User | undefined }) {
       toast({
         type: "error",
         description:
-          error instanceof Error ? error.message : "Project creation failed.",
+          error instanceof Error ? error.message : "项目创建失败，请稍后重试。",
       });
     } finally {
       setCreating(false);
@@ -120,12 +120,12 @@ export function ProjectSidebar({ user }: { user: User | undefined }) {
   return (
     <>
       <SidebarGroup className="px-2 py-1">
-        <SidebarGroupLabel>Projects</SidebarGroupLabel>
+        <SidebarGroupLabel>项目</SidebarGroupLabel>
         <SidebarGroupAction
-          aria-label="Create project"
+          aria-label="新建项目"
           className="after:-inset-3"
           onClick={() => setCreateOpen(true)}
-          title="Create project"
+          title="新建项目"
         >
           <Plus />
         </SidebarGroupAction>
@@ -133,7 +133,7 @@ export function ProjectSidebar({ user }: { user: User | undefined }) {
           <SidebarMenu>
             {isLoading && (
               <div className="space-y-1 px-2 py-1">
-                <span className="sr-only">Loading projects</span>
+                <span className="sr-only">正在加载项目…</span>
                 <div className="h-7 animate-pulse rounded-md bg-sidebar-accent" />
                 <div className="h-7 animate-pulse rounded-md bg-sidebar-accent/70" />
               </div>
@@ -145,7 +145,7 @@ export function ProjectSidebar({ user }: { user: User | undefined }) {
                 onClick={() => setCreateOpen(true)}
                 type="button"
               >
-                Create a project to share files across conversations.
+                创建项目，让多段对话共用资料。
               </button>
             )}
 
@@ -157,7 +157,7 @@ export function ProjectSidebar({ user }: { user: User | undefined }) {
                   <div className="flex items-center">
                     <button
                       aria-expanded={isOpen}
-                      aria-label={`${isOpen ? "Collapse" : "Expand"} ${project.name}`}
+                      aria-label={`${isOpen ? "收起" : "展开"} ${project.name}`}
                       className="relative flex size-8 shrink-0 items-center justify-center rounded-md text-sidebar-foreground/60 after:absolute after:-inset-y-1 after:-right-1 hover:bg-sidebar-accent hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring md:size-7"
                       onClick={() =>
                         setOpenProjects((current) => {
@@ -207,7 +207,11 @@ export function ProjectSidebar({ user }: { user: User | undefined }) {
                             onClick={() => setOpenMobile(false)}
                           >
                             <MessageSquare className="size-3.5 shrink-0" />
-                            <span className="truncate">{chat.title}</span>
+                            <span className="truncate">
+                              {chat.title === "New chat"
+                                ? "新对话"
+                                : chat.title}
+                            </span>
                           </Link>
                         </li>
                       ))}
@@ -222,8 +226,7 @@ export function ProjectSidebar({ user }: { user: User | undefined }) {
                             if (!response.ok) {
                               toast({
                                 type: "error",
-                                description:
-                                  "We couldn't create the conversation. Please try again.",
+                                description: "对话创建失败，请稍后重试。",
                               });
                               return;
                             }
@@ -238,7 +241,7 @@ export function ProjectSidebar({ user }: { user: User | undefined }) {
                           type="button"
                         >
                           <Plus className="size-3.5" />
-                          New chat
+                          新建项目对话
                         </button>
                       </li>
                     </ul>
@@ -253,32 +256,35 @@ export function ProjectSidebar({ user }: { user: User | undefined }) {
       <Dialog onOpenChange={setCreateOpen} open={createOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Create project</DialogTitle>
+            <DialogTitle>新建项目</DialogTitle>
             <DialogDescription>
-              Project files become searchable in every conversation inside the
-              project.
+              项目中的每段对话都能检索你上传的项目资料。
             </DialogDescription>
           </DialogHeader>
           <Input
-            aria-label="Project name"
+            aria-label="项目名称"
             autoFocus
             maxLength={120}
             onChange={(event) => setName(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Enter") {
+              if (
+                event.key === "Enter" &&
+                !event.nativeEvent.isComposing &&
+                !creating
+              ) {
                 event.preventDefault();
                 createProject();
               }
             }}
-            placeholder="Project name"
+            placeholder="项目名称"
             value={name}
           />
           <DialogFooter>
             <Button onClick={() => setCreateOpen(false)} variant="outline">
-              Keep browsing
+              取消
             </Button>
             <Button disabled={!name.trim() || creating} onClick={createProject}>
-              {creating ? "Creating project…" : "Create project"}
+              {creating ? "正在创建…" : "创建项目"}
             </Button>
           </DialogFooter>
         </DialogContent>

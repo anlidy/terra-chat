@@ -13,7 +13,9 @@ import { checkBotId } from "botid/server";
 import { after } from "next/server";
 import { createResumableStreamContext } from "resumable-stream";
 import { auth, type UserType } from "@/app/(auth)/auth";
+import { applyToolApprovals } from "@/lib/ai/approval";
 import { entitlementsByUserType } from "@/lib/ai/entitlements";
+import { isUploadedImage } from "@/lib/ai/file-url";
 import { downloadAndEncodeImage } from "@/lib/ai/image-utils";
 import { promptBuilder } from "@/lib/ai/prompts/builder";
 import {
@@ -22,7 +24,9 @@ import {
 } from "@/lib/ai/prompts/dynamic-messages";
 import { buildTimeSection } from "@/lib/ai/prompts/sections/time";
 import type { RequestHints } from "@/lib/ai/prompts/types";
-import { getLanguageModel } from "@/lib/ai/providers";
+import { enabledConnection, getLanguageModel } from "@/lib/ai/providers";
+import { writeReaderResponse } from "@/lib/ai/reader";
+import { READER_ID } from "@/lib/ai/reader-mode";
 import { createDocument } from "@/lib/ai/tools/artifacts/create-document";
 import { requestSuggestions } from "@/lib/ai/tools/artifacts/request-suggestions";
 import { updateDocument } from "@/lib/ai/tools/artifacts/update-document";
@@ -39,7 +43,6 @@ import {
   createStreamId,
   deleteChatById,
   getChatById,
-  getCustomProviderById,
   getMessageCountByUserId,
   getMessagesByChatId,
   getRetrievalScopeForChat,
@@ -51,10 +54,16 @@ import {
 import type { DBMessage } from "@/lib/db/schema";
 import { deleteDocumentBlob } from "@/lib/document-blob";
 import { ChatbotError } from "@/lib/errors";
+import { createCitationBook, messageSources } from "@/lib/rag/citations";
 import { retrieveDocumentChunks } from "@/lib/rag/retrieve";
+import { RetrievalUnavailableError } from "@/lib/rag/types";
 import { checkIpRateLimit } from "@/lib/ratelimit";
 import type { ChatMessage } from "@/lib/types";
-import { convertToUIMessages, generateUUID } from "@/lib/utils";
+import {
+  convertToUIMessages,
+  generateUUID,
+  getTextFromMessage,
+} from "@/lib/utils";
 import { generateTitleFromUserMessage } from "../../actions";
 import { type PostRequestBody, postRequestBodySchema } from "./schema";
 
@@ -151,9 +160,13 @@ export async function POST(request: Request) {
       mode = "fast",
     } = requestBody;
 
-    const [botResult, session] = await Promise.all([checkBotId(), auth()]);
+    // BotID verification needs Vercel's request context, including its OIDC token.
+    const [botResult, session] = await Promise.all([
+      process.env.VERCEL === "1" ? checkBotId() : null,
+      auth(),
+    ]);
 
-    if (botResult.isBot) {
+    if (botResult?.isBot) {
       return new ChatbotError("unauthorized:chat").toResponse();
     }
 
@@ -161,23 +174,39 @@ export async function POST(request: Request) {
       return new ChatbotError("unauthorized:chat").toResponse();
     }
 
-    const slashIndex = selectedChatModel.indexOf("/");
-    if (slashIndex === -1) {
+    if (
+      message?.parts.some(
+        (part) =>
+          part.type === "file" &&
+          part.mediaType.startsWith("image/") &&
+          !isUploadedImage(part.url, session.user.id)
+      )
+    ) {
       return new ChatbotError("bad_request:api").toResponse();
     }
-    const providerId = selectedChatModel.slice(0, slashIndex);
-    const provider = await getCustomProviderById({ id: providerId });
-    if (!provider || provider.userId !== session.user.id) {
+    const isReader = selectedChatModel === READER_ID;
+    if (
+      isReader &&
+      (!message ||
+        messages ||
+        message.parts.some(
+          (p) => p.type === "file" && p.mediaType !== "text/plain"
+        ))
+    ) {
       return new ChatbotError("bad_request:api").toResponse();
     }
-    if (!provider.isEnabled) {
-      return Response.json({ error: "Provider is disabled" }, { status: 400 });
+    const provider = isReader
+      ? null
+      : (await enabledConnection(selectedChatModel, session.user.id))?.provider;
+    if (!isReader && !provider) {
+      return new ChatbotError("bad_request:api").toResponse();
     }
 
-    const isThinkingMode = mode === "thinking";
+    const isThinkingMode = !isReader && mode === "thinking";
 
     // Validate provider supports thinking mode
     if (
+      provider &&
       isThinkingMode &&
       !["anthropic", "openai", "alibaba"].includes(provider.format)
     ) {
@@ -196,7 +225,7 @@ export async function POST(request: Request) {
       differenceInHours: 1,
     });
 
-    if (messageCount > entitlementsByUserType[userType].maxMessagesPerHour) {
+    if (messageCount >= entitlementsByUserType[userType].maxMessagesPerHour) {
       return new ChatbotError("rate_limit:chat").toResponse();
     }
 
@@ -205,6 +234,21 @@ export async function POST(request: Request) {
     const chat = await getChatById({ id });
     let messagesFromDb: DBMessage[] = [];
     let titlePromise: Promise<string> | null = null;
+
+    const titleFor = (input: ChatMessage) => {
+      const shortTitle =
+        getTextFromMessage(input)
+          .trim()
+          .replaceAll(/\s+/gu, " ")
+          .slice(0, 48) || "New chat";
+      if (isReader) {
+        return Promise.resolve(shortTitle);
+      }
+      return generateTitleFromUserMessage({
+        message: input,
+        userId: session.user.id,
+      }).catch(() => shortTitle);
+    };
 
     if (chat) {
       if (chat.userId !== session.user.id) {
@@ -218,10 +262,7 @@ export async function POST(request: Request) {
           messagesFromDb.length === 0 &&
           message?.role === "user"
         ) {
-          titlePromise = generateTitleFromUserMessage({
-            message,
-            userId: session.user.id,
-          });
+          titlePromise = titleFor(message);
         }
       }
     } else if (message?.role === "user") {
@@ -231,15 +272,26 @@ export async function POST(request: Request) {
         title: "New chat",
         visibility: "private",
       });
-      titlePromise = generateTitleFromUserMessage({
-        message,
-        userId: session.user.id,
-      });
+      titlePromise = titleFor(message);
     }
 
-    const uiMessages = isToolApprovalFlow
-      ? (messages as ChatMessage[])
-      : [...convertToUIMessages(messagesFromDb), message as ChatMessage];
+    let uiMessages: ChatMessage[];
+    if (isToolApprovalFlow) {
+      if (!chat || !messages) {
+        return new ChatbotError("bad_request:api").toResponse();
+      }
+      const saved = convertToUIMessages(await getMessagesByChatId({ id }));
+      const approved = applyToolApprovals(saved, messages as ChatMessage[]);
+      if (!approved) {
+        return new ChatbotError("bad_request:api").toResponse();
+      }
+      uiMessages = approved;
+    } else {
+      uiMessages = [
+        ...convertToUIMessages(messagesFromDb),
+        message as ChatMessage,
+      ];
+    }
 
     const { longitude, latitude, city, country } = geolocation(request);
 
@@ -263,6 +315,57 @@ export async function POST(request: Request) {
           },
         ],
       });
+    }
+
+    if (isReader && message) {
+      const stream = createUIMessageStream<ChatMessage>({
+        generateId: generateUUID,
+        execute: async ({ writer }) => {
+          writer.write({ type: "start" });
+          const book = createCitationBook((part) => writer.write(part));
+          await writeReaderResponse({
+            chatId: id,
+            userId: session.user.id,
+            query: getTextFromMessage(message),
+            signal: request.signal,
+            writer,
+            book,
+          });
+          if (titlePromise) {
+            const title = await titlePromise;
+            await updateChatTitleById({ chatId: id, title });
+            writer.write({
+              type: "data-chat-title",
+              data: title,
+              transient: true,
+            });
+          }
+        },
+        onFinish: async ({ responseMessage, isAborted }) => {
+          if (
+            !isAborted &&
+            responseMessage.parts.some((part) => part.type === "text")
+          ) {
+            await saveMessages({
+              messages: [
+                {
+                  chatId: id,
+                  id: responseMessage.id,
+                  role: "assistant",
+                  parts: responseMessage.parts,
+                  attachments: [],
+                  createdAt: new Date(),
+                },
+              ],
+            });
+          }
+        },
+        onError: () => "暂时无法检索资料，请稍后重试。",
+      });
+      return createUIMessageStreamResponse({ stream });
+    }
+    if (!provider) {
+      return new ChatbotError("bad_request:api").toResponse();
     }
 
     const IMAGE_TYPES = ["image/jpeg", "image/png", "image/gif", "image/webp"];
@@ -316,6 +419,13 @@ export async function POST(request: Request) {
     const stream = createUIMessageStream({
       originalMessages: isToolApprovalFlow ? uiMessages : undefined,
       execute: async ({ writer: dataStream }) => {
+        dataStream.write({ type: "start" });
+        const book = createCitationBook(
+          (part) => dataStream.write(part),
+          isToolApprovalFlow
+            ? messageSources(uiMessages.at(-1)?.parts ?? [])
+            : []
+        );
         let model = await getLanguageModel(selectedChatModel, session.user.id);
 
         // Wrap model with reasoning middleware if thinking mode is enabled
@@ -390,37 +500,30 @@ export async function POST(request: Request) {
                 .map((p) => p.text)
                 .join(" ")
             : (content ?? "");
-          console.log("[RAG Debug] docsStatus:", docsStatus);
-          console.log("[RAG Debug] queryText:", queryText);
-
-          // 检查查询是否足够具体
-          const isSpecificQuery =
-            queryText.length > 10 && !isVagueQuery(queryText);
-
-          if (queryText && isSpecificQuery) {
+          if (queryText.length > 2 && !isVagueQuery(queryText)) {
             const retrievalScope = await getRetrievalScopeForChat({
               chatId: id,
               userId: session.user.id,
             });
             const chunks = await retrieveDocumentChunks({
               scope: retrievalScope ?? undefined,
+              strategy: process.env.ZHIPU_API_KEY ? "hybrid" : "lexical",
               query: queryText,
               limit: 5,
               useRerank: true,
+              signal: request.signal,
             });
-            console.log("[RAG Debug] chunks found:", chunks.length);
-            if (chunks.length > 0) {
-              const proactiveContextMsg = ragContextPrompt(chunks);
-              dynamicContexts.push(proactiveContextMsg);
-              console.log(
-                "[RAG Debug] proactiveContext length:",
-                proactiveContextMsg.length
+            if (chunks.length) {
+              dynamicContexts.push(
+                ragContextPrompt(
+                  chunks.map((c) => book.excerpt(book.register(c)))
+                )
+              );
+            } else {
+              dynamicContexts.push(
+                "No relevant document excerpts were retrieved. If the user is asking about their documents, try a focused search or explain what information is missing."
               );
             }
-          } else if (queryText) {
-            console.log(
-              "[RAG Debug] Query too vague, skipping proactive retrieval. Model will use retrieveDocuments tool if needed."
-            );
           }
         }
 
@@ -458,6 +561,7 @@ export async function POST(request: Request) {
 
         const result = streamText({
           model,
+          abortSignal: request.signal,
           system: staticSystemPrompt,
           messages: modelMessages,
           stopWhen: stepCountIs(5),
@@ -470,6 +574,7 @@ export async function POST(request: Request) {
             updateDocument: updateDocument({ session, dataStream }),
             requestSuggestions: requestSuggestions({ session, dataStream }),
             retrieveDocuments: retrieveDocuments({
+              book,
               chatId: id,
               userId: session.user.id,
             }),
@@ -486,56 +591,56 @@ export async function POST(request: Request) {
         });
 
         dataStream.merge(
-          result.toUIMessageStream({ sendReasoning: isThinkingMode })
+          result.toUIMessageStream({
+            sendReasoning: isThinkingMode,
+            sendStart: false,
+          })
         );
 
         if (titlePromise) {
           const title = await titlePromise;
-          dataStream.write({ type: "data-chat-title", data: title });
-          updateChatTitleById({ chatId: id, title });
+          dataStream.write({
+            type: "data-chat-title",
+            data: title,
+            transient: true,
+          });
+          await updateChatTitleById({ chatId: id, title });
         }
       },
       generateId: generateUUID,
-      onFinish: async ({ messages: finishedMessages }) => {
-        if (isToolApprovalFlow) {
-          for (const finishedMsg of finishedMessages) {
-            const existingMsg = uiMessages.find((m) => m.id === finishedMsg.id);
-            if (existingMsg) {
-              await updateMessage({
-                id: finishedMsg.id,
-                parts: finishedMsg.parts,
-              });
-            } else {
-              await saveMessages({
-                messages: [
-                  {
-                    id: finishedMsg.id,
-                    role: finishedMsg.role,
-                    parts: finishedMsg.parts,
-                    createdAt: new Date(),
-                    attachments: [],
-                    chatId: id,
-                  },
-                ],
-              });
-            }
-          }
-        } else if (finishedMessages.length > 0) {
+      onFinish: async ({ responseMessage, isContinuation }) => {
+        if (
+          !responseMessage.parts.some(
+            (p) => p.type === "text" || p.type.startsWith("tool-")
+          )
+        ) {
+          return;
+        }
+        if (isContinuation) {
+          await updateMessage({
+            id: responseMessage.id,
+            chatId: id,
+            parts: responseMessage.parts,
+          });
+        } else {
           await saveMessages({
-            messages: finishedMessages.map((currentMessage) => ({
-              id: currentMessage.id,
-              role: currentMessage.role,
-              parts: currentMessage.parts,
-              createdAt: new Date(),
-              attachments: [],
-              chatId: id,
-            })),
+            messages: [
+              {
+                id: responseMessage.id,
+                role: responseMessage.role,
+                parts: responseMessage.parts,
+                createdAt: new Date(),
+                attachments: [],
+                chatId: id,
+              },
+            ],
           });
         }
       },
-      onError: () => {
-        return "Oops, an error occurred!";
-      },
+      onError: (error) =>
+        error instanceof RetrievalUnavailableError
+          ? "暂时无法检索文档，请稍后重试。"
+          : "The model could not complete this reply. Please retry.",
     });
 
     return createUIMessageStreamResponse({

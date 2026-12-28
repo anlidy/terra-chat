@@ -38,31 +38,55 @@ export const PreviewAttachment = ({
   const { name, url, contentType } = attachment;
   const [lightboxOpen, setLightboxOpen] = useState(false);
 
+  if (!contentType?.startsWith("image")) {
+    return (
+      <div
+        className="flex h-14 max-w-[min(74vw,260px)] shrink-0 items-center gap-2 rounded-xl border bg-muted/50 pr-1 pl-3 text-sm"
+        data-testid="input-attachment-preview"
+      >
+        {isUploading ? (
+          <span data-testid="input-attachment-loader">
+            <Loader size={16} />
+          </span>
+        ) : (
+          (fileTypeIconMap[contentType] ?? <FileTextIcon className="size-5" />)
+        )}
+        <span className="truncate" title={name}>
+          {name}
+        </span>
+        {onRemove && !isUploading ? (
+          <Button
+            aria-label={`取消附加 ${name}`}
+            className="size-10 shrink-0"
+            onClick={onRemove}
+            type="button"
+            variant="ghost"
+          >
+            <CrossSmallIcon size={14} />
+          </Button>
+        ) : (
+          <span className="pr-1 text-muted-foreground text-xs">
+            {contentTypeToLabel(contentType)}
+          </span>
+        )}
+      </div>
+    );
+  }
+
   return (
     <>
       <div
         className="group relative size-16 overflow-hidden rounded-lg border bg-muted"
         data-testid="input-attachment-preview"
       >
-        {contentType?.startsWith("image") ? (
-          <Image
-            alt={name ?? "An image attachment"}
-            className="size-full cursor-pointer object-cover"
-            height={64}
-            onClick={() => setLightboxOpen(true)}
-            src={url}
-            width={64}
-          />
-        ) : (
-          <div className="flex size-full flex-col items-center justify-center gap-0.5 text-muted-foreground">
-            {fileTypeIconMap[contentType] ?? (
-              <FileTextIcon className="size-5" />
-            )}
-            <span className="text-[10px] font-medium">
-              {contentTypeToLabel(contentType)}
-            </span>
-          </div>
-        )}
+        <Image
+          alt={name ?? "An image attachment"}
+          className="size-full cursor-pointer object-cover"
+          height={64}
+          onClick={() => setLightboxOpen(true)}
+          src={url}
+          width={64}
+        />
 
         {isUploading && (
           <div
@@ -75,9 +99,11 @@ export const PreviewAttachment = ({
 
         {onRemove && !isUploading && (
           <Button
+            aria-label="移除图片"
             className="absolute top-0.5 right-0.5 size-4 rounded-full p-0 opacity-0 transition-opacity group-hover:opacity-100"
             onClick={onRemove}
             size="sm"
+            type="button"
             variant="destructive"
           >
             <CrossSmallIcon size={8} />
@@ -89,7 +115,7 @@ export const PreviewAttachment = ({
         </div>
       </div>
 
-      {lightboxOpen && contentType?.startsWith("image") && url && (
+      {lightboxOpen && url && (
         <ImageLightbox
           alt={name ?? "Image"}
           onClose={() => setLightboxOpen(false)}

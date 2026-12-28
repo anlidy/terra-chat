@@ -52,6 +52,25 @@ export function compareReports(
   candidate: RetrievalReport,
   tolerance: number
 ): { comparisons: MetricComparison[]; warnings: string[] } {
+  for (const [name, report] of [
+    ["base", base],
+    ["candidate", candidate],
+  ] as const) {
+    // Earlier reports only recorded hard errors and lexical failures.
+    const { incompleteCount, errorCount, lexicalErrorCount } = report.summary;
+    if (
+      incompleteCount > 0 ||
+      errorCount > 0 ||
+      lexicalErrorCount > 0 ||
+      report.metadata.rerankerAttempts?.some(
+        (attempt) => attempt.status === "failed"
+      )
+    ) {
+      throw new Error(
+        `Cannot compare ${name} report: failed or degraded retrieval`
+      );
+    }
+  }
   const warnings: string[] = [];
   if (base.metadata.caseSetHash !== candidate.metadata.caseSetHash) {
     warnings.push(

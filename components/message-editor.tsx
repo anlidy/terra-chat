@@ -58,6 +58,7 @@ export function MessageEditor({
       <Textarea
         className="w-full resize-none overflow-hidden rounded-xl bg-transparent text-base! outline-hidden"
         data-testid="message-editor"
+        maxLength={2000}
         onChange={handleInput}
         ref={textareaRef}
         value={draftContent}
@@ -71,12 +72,12 @@ export function MessageEditor({
           }}
           variant="outline"
         >
-          Cancel
+          取消
         </Button>
         <Button
           className="h-fit px-3 py-2"
           data-testid="message-editor-send-button"
-          disabled={isSubmitting}
+          disabled={isSubmitting || !draftContent.trim()}
           onClick={async () => {
             setIsSubmitting(true);
 
@@ -90,7 +91,11 @@ export function MessageEditor({
               if (index !== -1) {
                 const updatedMessage: ChatMessage = {
                   ...message,
-                  parts: [{ type: "text", text: draftContent }],
+                  parts: message.parts.map((part) =>
+                    part.type === "text"
+                      ? { ...part, text: draftContent }
+                      : part
+                  ),
                 };
 
                 return [...messages.slice(0, index), updatedMessage];
@@ -104,7 +109,7 @@ export function MessageEditor({
           }}
           variant="default"
         >
-          {isSubmitting ? "Sending..." : "Send"}
+          {isSubmitting ? "发送中…" : "发送"}
         </Button>
       </div>
     </div>

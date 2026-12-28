@@ -1,5 +1,6 @@
 import { auth } from "@/app/(auth)/auth";
 import { getCustomModelsForUser } from "@/lib/ai/custom-models";
+import { readerModel } from "@/lib/ai/reader-mode";
 import { ChatbotError } from "@/lib/errors";
 
 export async function GET() {
@@ -9,5 +10,5 @@ export async function GET() {
   }
 
   const customModels = await getCustomModelsForUser(session.user.id);
-  return Response.json(customModels);
+  return Response.json([...customModels, readerModel]);
 }

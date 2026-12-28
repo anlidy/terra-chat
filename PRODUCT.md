@@ -2,9 +2,9 @@
 
 > **Status**: Active
 >
-> **Scope**: FurryChatbot product positioning and experience principles
+> **Scope**: Terra Chat product positioning and experience principles
 >
-> **Last verified**: 2026-07-22
+> **Last verified**: 2026-12-28
 
 ## Register
 
@@ -20,7 +20,7 @@ Individuals doing ongoing research, learning, product, client, or operational wo
 
 ## Product Purpose
 
-FurryChatbot combines configurable AI conversations, multimodal work, and document-backed retrieval. Success means users can create a durable project, add trusted source files once, and use those files across multiple focused conversations while independent chats remain fast and lightweight.
+Terra Chat combines configurable AI conversations, multimodal work, and document-backed retrieval. Success means users can create a durable project, add trusted source files once, and use those files across multiple focused conversations while independent chats remain fast and lightweight.
 
 ## Positioning
 

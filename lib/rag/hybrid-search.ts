@@ -1,34 +1,57 @@
-import { lexicalSearch, similaritySearch } from "@/lib/db/queries";
 import { resolveMinRerankScore } from "./config";
+import { EmbeddingConfigurationError, embedText } from "./embed";
 import { reciprocalRankFusion } from "./fusion";
 import { applyRelevanceThreshold } from "./relevance";
 import { rerankDocuments } from "./rerank";
-import type {
-  LexicalSearchResult,
-  RankedSearchResult,
-  RetrievalDiagnostics,
-  RetrievalStrategy,
-  RetrievedChunk,
-  VectorSearchResult,
+import type { DocumentRetrievalInput } from "./retrieve";
+import {
+  type LexicalSearchResult,
+  type RankedSearchResult,
+  RetrievalUnavailableError,
+  type RetrievedChunk,
+  type VectorSearchResult,
 } from "./types";
 
-type HybridSearchInput = {
-  scope?: {
-    principalId: string;
-    collectionIds: string[];
-  };
-  query: string;
+type HybridSearchInput = DocumentRetrievalInput & {
+  /** Callers with a precomputed vector can skip embedding. */
   embedding?: number[];
-  documentIds?: string[];
-  limit?: number;
   vectorLimit?: number;
   lexicalLimit?: number;
-  useRerank?: boolean;
-  strategy?: RetrievalStrategy;
-  /** Overrides RAG_MIN_RERANK_SCORE; null disables the threshold. */
-  minRerankScore?: number | null;
-  diagnostics?: RetrievalDiagnostics;
 };
+
+type SearchFilter = {
+  scope: NonNullable<HybridSearchInput["scope"]>;
+  documentIds?: string[];
+  limit: number;
+  signal?: AbortSignal;
+};
+
+export type SearchDependencies = {
+  embed: typeof embedText;
+  vector: (
+    input: SearchFilter & { embedding: number[] }
+  ) => Promise<VectorSearchResult[]>;
+  lexical: (
+    input: SearchFilter & { query: string }
+  ) => Promise<LexicalSearchResult[]>;
+  rerank: (input: {
+    query: string;
+    documents: RetrievedChunk[];
+    topK: number;
+    requireScores: boolean;
+    signal?: AbortSignal;
+  }) => Promise<RetrievedChunk[]>;
+};
+
+async function getSearchDependencies(): Promise<SearchDependencies> {
+  const { lexicalSearch, similaritySearch } = await import("@/lib/db/queries");
+  return {
+    embed: embedText,
+    lexical: lexicalSearch,
+    vector: similaritySearch,
+    rerank: rerankDocuments,
+  };
+}
 
 async function timed<T>(
   run: () => Promise<T>,
@@ -42,128 +65,145 @@ async function timed<T>(
   }
 }
 
-function rankVectorResults(
-  results: VectorSearchResult[]
-): RankedSearchResult[] {
-  return results.map((result, index) => ({
-    ...result,
-    source: "vector",
-    rank: index + 1,
-  }));
+function failureCode(
+  stage: "embedding" | "vector" | "lexical",
+  error: unknown
+) {
+  if (error instanceof EmbeddingConfigurationError) {
+    return "embedding_unconfigured";
+  }
+  const timedOut =
+    error instanceof Error &&
+    (error.name === "TimeoutError" ||
+      (error.cause instanceof Error && error.cause.name === "TimeoutError"));
+  return `${stage}_${timedOut ? "timeout" : "failed"}`;
 }
 
-function rankLexicalResults(
-  results: LexicalSearchResult[]
-): RankedSearchResult[] {
-  return results.map((result, index) => ({
-    ...result,
-    source: "lexical",
-    rank: index + 1,
-  }));
-}
-
-export async function hybridSearch({
-  scope,
-  query,
-  embedding,
-  documentIds,
-  limit = 5,
-  vectorLimit = 20,
-  lexicalLimit = 20,
-  useRerank = true,
-  strategy = "hybrid",
-  minRerankScore = resolveMinRerankScore(),
-  diagnostics = {},
-}: HybridSearchInput): Promise<RetrievedChunk[]> {
-  if (!scope || scope.collectionIds.length === 0) {
+export async function hybridSearch(
+  {
+    scope,
+    query,
+    embedding,
+    documentIds,
+    limit = 5,
+    vectorLimit = 20,
+    lexicalLimit = 20,
+    useRerank = true,
+    strategy = "hybrid",
+    minRerankScore = useRerank ? resolveMinRerankScore() : null,
+    diagnostics = {},
+    signal,
+  }: HybridSearchInput,
+  dependencies?: SearchDependencies
+): Promise<RetrievedChunk[]> {
+  signal?.throwIfAborted();
+  if (
+    !scope?.principalId ||
+    scope.collectionIds.length === 0 ||
+    documentIds?.length === 0
+  ) {
     return [];
   }
-  const searchVector = (): Promise<VectorSearchResult[]> => {
-    if (embedding === undefined) {
-      throw new Error(`An embedding is required for ${strategy} retrieval`);
-    }
+  const search = dependencies ?? (await getSearchDependencies());
+  signal?.throwIfAborted();
+  const filters = { scope, documentIds, signal };
+  let vectorStage: "embedding" | "vector" = "embedding";
+  const searchVector = async () => {
+    const vector =
+      embedding ??
+      (await timed(
+        () => search.embed(query, signal),
+        (elapsed) => {
+          diagnostics.embedMs = elapsed;
+        }
+      ));
+    signal?.throwIfAborted();
+    vectorStage = "vector";
     return timed(
       () =>
-        similaritySearch({
-          scope,
-          embedding,
-          documentIds,
-          limit: vectorLimit,
-        }),
-      (milliseconds) => {
-        diagnostics.vectorMs = milliseconds;
+        search.vector({ ...filters, embedding: vector, limit: vectorLimit }),
+      (elapsed) => {
+        diagnostics.vectorMs = elapsed;
       }
     );
   };
-  // A failing lexical branch must not fail the whole retrieval, but it is
-  // recorded so an evaluation cannot silently report vector-only results.
-  const searchLexical = (): Promise<LexicalSearchResult[]> =>
+  const searchLexical = () =>
     timed(
-      () =>
-        lexicalSearch({
-          scope,
-          query,
-          documentIds,
-          limit: lexicalLimit,
-        }),
-      (milliseconds) => {
-        diagnostics.lexicalMs = milliseconds;
+      () => search.lexical({ ...filters, query, limit: lexicalLimit }),
+      (elapsed) => {
+        diagnostics.lexicalMs = elapsed;
       }
-    ).catch((error: unknown) => {
-      console.error("[Lexical Search Error]", error);
-      diagnostics.lexicalError =
-        error instanceof Error ? error.message : String(error);
-      return [];
-    });
+    );
 
-  let vectorResults: VectorSearchResult[] = [];
-  let lexicalResults: LexicalSearchResult[] = [];
-  if (strategy === "hybrid") {
-    [vectorResults, lexicalResults] = await Promise.all([
-      searchVector(),
-      searchLexical(),
-    ]);
-  } else if (strategy === "vector") {
-    vectorResults = await searchVector();
-  } else {
-    lexicalResults = await searchLexical();
-  }
+  // Wait for both adapters to settle, even on cancellation. A failed branch
+  // has no candidate count, while a successful search can legitimately get 0.
+  const [vector, lexical] = await Promise.allSettled([
+    strategy === "lexical" ? [] : searchVector(),
+    strategy === "vector" ? [] : searchLexical(),
+  ]);
+  signal?.throwIfAborted();
 
-  if (strategy !== "lexical") {
-    diagnostics.vectorCount = vectorResults.length;
+  const failures: string[] = [];
+  const ranked: RankedSearchResult[] = [];
+  if (vector.status === "rejected") {
+    diagnostics.vectorError = failureCode(vectorStage, vector.reason);
+    failures.push(diagnostics.vectorError);
+  } else if (strategy !== "lexical") {
+    diagnostics.vectorCount = vector.value.length;
+    ranked.push(
+      ...vector.value.map((row, i) => ({
+        ...row,
+        source: "vector" as const,
+        rank: i + 1,
+      }))
+    );
   }
-  if (strategy !== "vector") {
-    diagnostics.lexicalCount = lexicalResults.length;
+  if (lexical.status === "rejected") {
+    diagnostics.lexicalError = failureCode("lexical", lexical.reason);
+    failures.push(diagnostics.lexicalError);
+  } else if (strategy !== "vector") {
+    diagnostics.lexicalCount = lexical.value.length;
+    ranked.push(
+      ...lexical.value.map((row, i) => ({
+        ...row,
+        source: "lexical" as const,
+        rank: i + 1,
+      }))
+    );
   }
-  console.log(
-    `[Retrieval] Strategy: ${strategy}, vector: ${vectorResults.length}, lexical: ${lexicalResults.length}`
-  );
-  const rankedResults = [
-    ...rankVectorResults(vectorResults),
-    ...rankLexicalResults(lexicalResults),
-  ];
-  if (rankedResults.length === 0) {
+  if (failures.length > 0) {
+    if (strategy !== "hybrid" || failures.length === 2) {
+      throw new RetrievalUnavailableError(strategy, failures);
+    }
+    console.warn("[rag:retrieval] Degraded hybrid search", failures[0]);
+  }
+  if (ranked.length === 0) {
     return [];
   }
-
-  const fused = reciprocalRankFusion(rankedResults);
-  const candidates = fused.slice(0, Math.max(limit * 2, 10));
+  const candidates = reciprocalRankFusion(ranked).slice(
+    0,
+    Math.max(limit * 2, 10)
+  );
   if (!useRerank) {
     return candidates.slice(0, limit);
   }
-
   const reranked = await timed(
     () =>
-      rerankDocuments({
+      search.rerank({
         query,
         documents: candidates,
         topK: limit,
         requireScores: minRerankScore !== null,
+        signal,
       }),
-    (milliseconds) => {
-      diagnostics.rerankMs = milliseconds;
+    (elapsed) => {
+      diagnostics.rerankMs = elapsed;
     }
   );
+  signal?.throwIfAborted();
+  if (reranked.some((chunk) => chunk.rerankerAttempt?.status === "failed")) {
+    diagnostics.rerankError = "rerank_failed";
+  }
   const relevant = applyRelevanceThreshold(reranked, minRerankScore);
   diagnostics.thresholdDropped = reranked.length - relevant.length;
   return relevant;

@@ -2,9 +2,9 @@
 
 > **Status**: Active
 >
-> **Scope**: FurryChatbot authenticated web product
+> **Scope**: Terra Chat authenticated web product
 >
-> **Last verified**: 2026-07-22
+> **Last verified**: 2026-12-28
 
 ## Direction
 

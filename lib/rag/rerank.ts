@@ -9,6 +9,9 @@ import type { RerankerAttempt, RerankerName } from "./types";
  *   2. Heuristic              (no API key required)
  */
 
+const RERANK_TIMEOUT_MS = 6000;
+class RerankResponseError extends Error {}
+
 const QWEN3_RERANK_PATH = "/services/rerank/text-rerank/text-rerank";
 
 export interface RerankDocument {
@@ -23,7 +26,9 @@ export async function rerankDocuments<T extends RerankDocument>({
   documents,
   topK = 5,
   requireScores = false,
+  signal,
 }: {
+  signal?: AbortSignal;
   query: string;
   documents: T[];
   topK?: number;
@@ -38,11 +43,13 @@ export async function rerankDocuments<T extends RerankDocument>({
     }
   >
 > {
+  signal?.throwIfAborted();
   if (documents.length === 0) {
     return [];
   }
   const remoteConfigured = Boolean(
-    process.env.ALIYUN_RERANK_API_KEY && process.env.ALIYUN_RERANK_BASE_URL
+    process.env.ALIYUN_RERANK_API_KEY?.trim() &&
+      process.env.ALIYUN_RERANK_BASE_URL?.trim()
   );
   if (documents.length <= topK && !(requireScores && remoteConfigured)) {
     return documents.slice(0, topK).map((document) => ({
@@ -53,11 +60,25 @@ export async function rerankDocuments<T extends RerankDocument>({
   }
 
   if (remoteConfigured) {
+    const timeout = AbortSignal.timeout(RERANK_TIMEOUT_MS);
+    const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
     try {
-      return await rerankWithQwen3({ query, documents, topK });
+      return await rerankWithQwen3({
+        query,
+        documents,
+        topK,
+        signal: deadline,
+      });
     } catch (error) {
-      const failure = error instanceof Error ? error.message : String(error);
-      console.error("[Qwen3 Rerank Error] Falling back to heuristic:", error);
+      signal?.throwIfAborted();
+      // Provider response bodies can contain the submitted query or documents.
+      const failure =
+        error instanceof RerankResponseError
+          ? error.message
+          : deadline.aborted
+            ? "rerank_timeout"
+            : "rerank_failed";
+      console.warn("[rag:rerank] Falling back to heuristic", failure);
       return rerankWithHeuristic({
         query,
         documents,
@@ -83,7 +104,9 @@ async function rerankWithQwen3<T extends RerankDocument>({
   query,
   documents,
   topK = 5,
+  signal,
 }: {
+  signal: AbortSignal;
   query: string;
   documents: T[];
   topK?: number;
@@ -98,6 +121,7 @@ async function rerankWithQwen3<T extends RerankDocument>({
 > {
   const baseUrl = process.env.ALIYUN_RERANK_BASE_URL?.replace(/\/$/u, "");
   const response = await fetch(`${baseUrl}${QWEN3_RERANK_PATH}`, {
+    signal,
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -117,8 +141,8 @@ async function rerankWithQwen3<T extends RerankDocument>({
   });
 
   if (!response.ok) {
-    const error = (await response.text()).slice(0, 500);
-    throw new Error(`Qwen3 rerank failed: ${response.status} - ${error}`);
+    await response.body?.cancel();
+    throw new RerankResponseError(`Qwen3 rerank failed: ${response.status}`);
   }
 
   const data = (await response.json()) as {
@@ -127,8 +151,12 @@ async function rerankWithQwen3<T extends RerankDocument>({
     };
   };
 
-  if (!Array.isArray(data.output?.results)) {
-    throw new Error("Qwen3 rerank returned no results array");
+  signal.throwIfAborted();
+  if (
+    !Array.isArray(data.output?.results) ||
+    data.output.results.length === 0
+  ) {
+    throw new RerankResponseError("Qwen3 rerank returned no results");
   }
   const results = data.output.results;
 
@@ -138,10 +166,12 @@ async function rerankWithQwen3<T extends RerankDocument>({
 
   return results.map((result) => {
     const document = documents[result.index];
-    if (document === undefined) {
-      throw new Error(
-        `Qwen3 rerank returned invalid document index: ${result.index}`
-      );
+    if (
+      !Number.isInteger(result.index) ||
+      document === undefined ||
+      !Number.isFinite(result.relevance_score)
+    ) {
+      throw new RerankResponseError("Qwen3 rerank returned invalid scores");
     }
     return {
       ...document,

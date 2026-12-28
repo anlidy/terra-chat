@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { mock } from "node:test";
 
 import { calculateRelevanceScore, rerankDocuments } from "./rerank";
 
@@ -127,6 +127,10 @@ test("rerankDocuments records a failed remote attempt before fallback", async ()
     assert.equal(results[0]?.reranker, "heuristic");
     assert.equal(results[0]?.rerankerAttempt?.status, "failed");
     assert.match(results[0]?.rerankerAttempt?.error ?? "", /401/u);
+    assert.doesNotMatch(
+      results[0]?.rerankerAttempt?.error ?? "",
+      /InvalidApiKey/u
+    );
   } finally {
     globalThis.fetch = previousFetch;
     process.env.ALIYUN_RERANK_API_KEY = previousKey ?? "";
@@ -187,6 +191,44 @@ test("rerankDocuments scores a short list remotely when scores are required", as
     );
   } finally {
     globalThis.fetch = previousFetch;
+    process.env.ALIYUN_RERANK_API_KEY = previousKey ?? "";
+    process.env.ALIYUN_RERANK_BASE_URL = previousBaseUrl ?? "";
+  }
+});
+
+test("remote timeout uses heuristics, while a caller abort never does", async () => {
+  const previousKey = process.env.ALIYUN_RERANK_API_KEY;
+  const previousBaseUrl = process.env.ALIYUN_RERANK_BASE_URL;
+  process.env.ALIYUN_RERANK_API_KEY = "test-key";
+  process.env.ALIYUN_RERANK_BASE_URL = "https://rerank.test.invalid";
+  try {
+    const timeout = new AbortController();
+    mock.method(AbortSignal, "timeout", (ms: number) => {
+      assert.equal(ms, 6000);
+      return timeout.signal;
+    });
+    mock.method(globalThis, "fetch", (_url: unknown, init: RequestInit) => {
+      const signal = init.signal;
+      assert.ok(signal);
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), {
+          once: true,
+        });
+      });
+    });
+    const cancelled = new AbortController();
+    const args = { query: "alpha", documents, topK: 1 };
+    const stopped = rerankDocuments({ ...args, signal: cancelled.signal });
+    cancelled.abort();
+    await assert.rejects(stopped, { name: "AbortError" });
+
+    const slow = rerankDocuments(args);
+    timeout.abort(new DOMException("late", "TimeoutError"));
+    const result = await slow;
+    assert.equal(result[0]?.rerankerAttempt?.error, "rerank_timeout");
+    assert.equal(result[0]?.reranker, "heuristic");
+  } finally {
+    mock.restoreAll();
     process.env.ALIYUN_RERANK_API_KEY = previousKey ?? "";
     process.env.ALIYUN_RERANK_BASE_URL = previousBaseUrl ?? "";
   }

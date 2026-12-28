@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server";
 import { auth } from "@/app/(auth)/auth";
-import { getDocumentResourceById } from "@/lib/db/queries";
+import { getDocumentResourceById, readStoredText } from "@/lib/db/queries";
 import { readDocumentBlob } from "@/lib/document-blob";
 import { ChatbotError } from "@/lib/errors";
+import { TEXT_STORAGE } from "@/lib/rag/text-document";
 
 export async function GET(
   request: Request,
@@ -19,6 +20,24 @@ export async function GET(
   });
   if (!resource) {
     return NextResponse.json({ error: "File not found." }, { status: 404 });
+  }
+
+  if (resource.fileUrl === TEXT_STORAGE) {
+    const text = await readStoredText({
+      userId: session.user.id,
+      resourceId: id,
+    });
+    if (text === null) {
+      return NextResponse.json({ error: "File not found." }, { status: 404 });
+    }
+    return new Response(text, {
+      headers: {
+        "Content-Type": "text/plain; charset=utf-8",
+        "Cache-Control": "private, no-store",
+        "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(resource.fileName)}`,
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
   }
 
   const result = await readDocumentBlob(

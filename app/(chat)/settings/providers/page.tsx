@@ -1,163 +1,259 @@
 "use client";
 
-import { ChevronRight, Plus, Trash2 } from "lucide-react";
+import { ChevronRight, Plus } from "lucide-react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useSession } from "next-auth/react";
 import { useState } from "react";
-import useSWR from "swr";
+import useSWR, { useSWRConfig } from "swr";
 import { toast } from "@/components/toast";
 import { Button } from "@/components/ui/button";
+import {
+  errorMessage,
+  primaryStyle,
+  requestSettings,
+} from "../settings-client";
+import { DeleteButton } from "./delete-button";
+import { type Provider, protocols, providerUrl } from "./provider";
 import { ProviderForm } from "./provider-form";
+import { ProviderModels } from "./provider-models";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
+type View = "list" | "new" | { id: string; editing: boolean };
 
-type Model = {
-  id: string;
-  modelId: string;
-  displayName: string;
-  isEnabled: boolean;
-};
+function ConnectionGuide() {
+  const { data: session } = useSession();
 
-type Provider = {
-  id: string;
-  name: string;
-  baseUrl: string;
-  apiKey: string;
-  format: "openai" | "anthropic" | "alibaba";
-  isEnabled: boolean;
-  modelCount: number;
-  models: Model[];
-};
+  return (
+    <div className="space-y-5">
+      <div>
+        <h2 className="font-semibold text-lg">连接模型</h2>
+        <p className="mt-2 text-muted-foreground text-sm leading-6">
+          「资料直查」无需密钥，可以直接查阅原文。想让模型生成回答，请使用你在模型服务商处申请的
+          API 密钥。
+        </p>
+      </div>
+      <ol className="space-y-3 text-sm leading-6">
+        {[
+          "在服务商控制台准备接口地址、API 密钥和模型 ID。",
+          "添加服务商，按接口协议填写连接信息，再添加并启用模型。",
+          "返回聊天，在输入框下方选择刚添加的模型。",
+        ].map((step, index) => (
+          <li className="flex items-start gap-3" key={step}>
+            <span
+              aria-hidden
+              className="flex size-6 shrink-0 items-center justify-center rounded-full bg-teal-800/10 font-medium text-teal-800 text-xs dark:bg-teal-300/10 dark:text-teal-300"
+            >
+              {index + 1}
+            </span>
+            {step}
+          </li>
+        ))}
+      </ol>
+      <div className="space-y-2 border-t pt-4 text-muted-foreground text-sm leading-6">
+        <p>
+          调用费用由服务商按你的账户计收。Terra Chat
+          在服务器上加密保存密钥。调用模型时，密钥、对话内容和相关资料片段会发送到你配置的接口。
+        </p>
+        {session?.user.type === "guest" && (
+          <p>
+            你正在使用访客账号，清除浏览器数据后可能无法再管理密钥。建议
+            <Link
+              className="relative font-medium text-teal-800 underline underline-offset-4 after:absolute after:-inset-y-3 after:inset-x-0 dark:text-teal-300"
+              href="/login"
+            >
+              先登录
+            </Link>
+            再添加。
+          </p>
+        )}
+      </div>
+    </div>
+  );
+}
 
 export default function ProvidersPage() {
-  const { data: providers, mutate } = useSWR<Provider[]>(
-    "/api/settings/providers",
-    fetcher
+  const router = useRouter();
+  const { mutate: refresh } = useSWRConfig();
+  const { data, error, isLoading, mutate } = useSWR(
+    providerUrl,
+    requestSettings<Provider[]>
   );
-  const [editingId, setEditingId] = useState<string | null>(null);
-  const [creating, setCreating] = useState(false);
+  const [view, setView] = useState<View>("list");
+  const [deleting, setDeleting] = useState(false);
+  const selected =
+    typeof view === "object" && Array.isArray(data)
+      ? data.find((p) => p.id === view.id)
+      : undefined;
 
-  async function handleDelete(id: string) {
+  function refreshChat() {
+    refresh("/api/settings/models", undefined, { revalidate: true }).catch(() =>
+      toast({
+        type: "error",
+        description: "已保存设置，请刷新聊天页面以更新模型列表。",
+      })
+    );
+    router.refresh();
+  }
+
+  async function saveProvider(provider: Provider) {
+    await mutate(
+      (rows = []) => {
+        if (rows.some((p) => p.id === provider.id)) {
+          return rows.map((p) => (p.id === provider.id ? provider : p));
+        }
+        return [...rows, provider];
+      },
+      { revalidate: false }
+    );
+    setView({ id: provider.id, editing: false });
+    refreshChat();
+  }
+
+  async function deleteProvider(id: string) {
+    setDeleting(true);
     try {
-      await fetch(`/api/settings/providers/${id}`, { method: "DELETE" });
-      await mutate();
-      toast({ type: "success", description: "Provider deleted" });
-    } catch {
-      toast({ type: "error", description: "Failed to delete provider" });
+      await requestSettings(`${providerUrl}/${id}`, "DELETE");
+      await mutate((rows = []) => rows.filter((p) => p.id !== id), {
+        revalidate: false,
+      });
+      refreshChat();
+      toast({ type: "success", description: "已删除服务商及其模型。" });
+    } catch (cause) {
+      toast({
+        type: "error",
+        description: errorMessage(cause, "删除服务商失败，请刷新后重试。"),
+      });
+    } finally {
+      setDeleting(false);
     }
   }
 
-  if (creating) {
+  if (isLoading && !data) {
+    return (
+      <p aria-live="polite" className="text-muted-foreground text-sm">
+        正在读取模型服务…
+      </p>
+    );
+  }
+
+  if (!Array.isArray(data)) {
+    return (
+      <div className="space-y-4">
+        <p className="text-sm" role="alert">
+          {errorMessage(error, "暂时无法读取服务商列表，请检查网络后重试。")}
+        </p>
+        <Button
+          className="min-h-11"
+          onClick={() => mutate()}
+          type="button"
+          variant="outline"
+        >
+          重新加载
+        </Button>
+      </div>
+    );
+  }
+
+  if (
+    view === "new" ||
+    (selected && typeof view === "object" && view.editing)
+  ) {
     return (
       <ProviderForm
-        onCancel={() => setCreating(false)}
-        onSaved={() => {
-          setCreating(false);
-          mutate();
-        }}
+        onCancel={() =>
+          setView(selected ? { id: selected.id, editing: false } : "list")
+        }
+        onSaved={saveProvider}
+        provider={selected}
+      />
+    );
+  }
+  if (selected) {
+    return (
+      <ProviderModels
+        key={selected.id}
+        onBack={() => setView("list")}
+        onEdit={() => setView({ id: selected.id, editing: true })}
+        onSaved={saveProvider}
+        provider={selected}
       />
     );
   }
 
-  if (editingId) {
-    const provider = providers?.find((p) => p.id === editingId);
-    if (provider) {
-      return (
-        <ProviderForm
-          onCancel={() => setEditingId(null)}
-          onSaved={() => {
-            setEditingId(null);
-            mutate();
-          }}
-          provider={provider}
-        />
-      );
-    }
+  const addButton = (
+    <Button
+      className={primaryStyle}
+      disabled={deleting}
+      onClick={() => setView("new")}
+      type="button"
+    >
+      <Plus aria-hidden />
+      添加服务商
+    </Button>
+  );
+
+  if (!data.length) {
+    return (
+      <div className="space-y-6">
+        <ConnectionGuide />
+        {addButton}
+      </div>
+    );
   }
 
   return (
-    <div className="max-w-xl space-y-8">
-      <div className="flex items-center justify-between">
-        <div>
-          <h2 className="font-semibold text-lg">Providers</h2>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Manage custom AI providers and models.
-          </p>
-        </div>
-        <Button onClick={() => setCreating(true)} size="sm">
-          <Plus className="mr-1 size-4" />
-          Add Provider
-        </Button>
+    <div className="space-y-5">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 className="font-semibold text-lg">我的服务商</h2>
+        {addButton}
       </div>
-
-      {!providers || providers.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-border p-8 text-center">
-          <p className="text-sm text-muted-foreground">
-            No custom providers yet. Add one to use your own API keys and
-            models.
-          </p>
-          <Button
-            className="mt-4"
-            onClick={() => setCreating(true)}
-            size="sm"
-            variant="outline"
-          >
-            <Plus className="mr-1 size-4" />
-            Add Provider
-          </Button>
-        </div>
-      ) : (
-        <div className="space-y-1">
-          {providers.map((provider) => {
-            return (
-              // biome-ignore lint/a11y/useSemanticElements: can't use <button> due to nested interactive children
-              <div
-                className="group flex w-full cursor-pointer items-center justify-between rounded-lg px-3 py-3 text-left transition-colors hover:bg-accent"
-                key={provider.id}
-                onClick={() => setEditingId(provider.id)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    setEditingId(provider.id);
-                  }
-                }}
-                role="button"
-                tabIndex={0}
+      <p className="text-muted-foreground text-sm leading-6">
+        选择服务商管理连接和模型。服务商和模型都启用后，就可以在聊天中选择该模型。
+      </p>
+      <ul className="divide-y border-y">
+        {data.map((provider) => {
+          const enabled = provider.models.filter(
+            (model) => model.isEnabled
+          ).length;
+          const status = provider.isEnabled
+            ? provider.models.length
+              ? `已启用 ${enabled} / ${provider.models.length} 个模型`
+              : "待添加模型"
+            : "服务商已停用";
+          return (
+            <li
+              className="flex min-w-0 items-center gap-1 py-1"
+              key={provider.id}
+            >
+              <button
+                className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center justify-between gap-3 rounded-md p-3 text-left hover:bg-accent focus-visible:outline-2"
+                disabled={deleting}
+                onClick={() => setView({ id: provider.id, editing: false })}
+                type="button"
               >
-                <div className="flex items-center gap-3">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <p className="font-medium text-sm">{provider.name}</p>
-                      <span className="rounded-full bg-secondary px-2 py-0.5 text-xs text-secondary-foreground">
-                        {provider.format}
-                      </span>
-                      {!provider.isEnabled && (
-                        <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs text-red-600 dark:bg-red-900/30 dark:text-red-400">
-                          Disabled
-                        </span>
-                      )}
-                    </div>
-                    <p className="mt-0.5 text-xs text-muted-foreground">
-                      {provider.modelCount} model
-                      {provider.modelCount === 1 ? "" : "s"}
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    className="rounded-md p-1.5 text-muted-foreground opacity-0 transition-all hover:bg-destructive/10 hover:text-destructive group-hover:opacity-100"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleDelete(provider.id);
-                    }}
-                    type="button"
-                  >
-                    <Trash2 className="size-4" />
-                  </button>
-                  <ChevronRight className="size-4 text-muted-foreground" />
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      )}
+                <span className="grid min-w-0 gap-1">
+                  <span className="truncate font-medium text-sm">
+                    {provider.name}
+                  </span>
+                  <span className="text-muted-foreground text-xs leading-5">
+                    {protocols[provider.format].label} · {status}
+                  </span>
+                </span>
+                <ChevronRight
+                  aria-hidden
+                  className="size-4 shrink-0 text-muted-foreground"
+                />
+              </button>
+              <DeleteButton
+                description="这会删除本站保存的密钥和该服务商下的全部模型。如需撤销密钥，请前往服务商控制台。"
+                disabled={deleting}
+                onDelete={() => deleteProvider(provider.id)}
+                title={`删除服务商「${provider.name}」`}
+              />
+            </li>
+          );
+        })}
+      </ul>
     </div>
   );
 }

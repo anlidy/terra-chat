@@ -2,24 +2,15 @@ import type { UserType } from "@/app/(auth)/auth";
 
 type Entitlements = {
   maxMessagesPerHour: number;
+  maxStoredDocuments?: number;
 };
 
 export const entitlementsByUserType: Record<UserType, Entitlements> = {
-  /*
-   * For users without an account
-   */
   guest: {
-    maxMessagesPerHour: 1000,
+    maxMessagesPerHour: 60,
+    maxStoredDocuments: 20,
   },
-
-  /*
-   * For users with an account
-   */
   regular: {
     maxMessagesPerHour: 1000,
   },
-
-  /*
-   * TODO: For users with an account and a paid membership
-   */
 };

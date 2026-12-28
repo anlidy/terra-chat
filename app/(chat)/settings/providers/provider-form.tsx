@@ -1,28 +1,43 @@
 "use client";
 
-import { ArrowLeft, Plus, Trash2 } from "lucide-react";
-import { useState } from "react";
-import useSWR from "swr";
+import { ArrowLeft } from "lucide-react";
+import { type FormEvent, useState } from "react";
 import { toast } from "@/components/toast";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import {
+  errorMessage,
+  primaryStyle,
+  requestSettings,
+  selectStyle,
+} from "../settings-client";
+import {
+  type Connection,
+  type Provider,
+  protocols,
+  providerUrl,
+} from "./provider";
 
-const fetcher = (url: string) => fetch(url).then((r) => r.json());
-
-type Model = {
-  id: string;
-  modelId: string;
-  displayName: string;
-  isEnabled: boolean;
-};
-
-type Provider = {
-  id: string;
-  name: string;
-  baseUrl: string;
-  apiKey: string;
-  format: "openai" | "anthropic" | "alibaba";
-  isEnabled: boolean;
-};
+function addressError(value: string) {
+  try {
+    const url = new URL(value);
+    const local =
+      process.env.NODE_ENV === "development" &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+    if (url.protocol !== "https:" && !(local && url.protocol === "http:")) {
+      return "请填写服务商提供的公网 HTTPS 接口地址。";
+    }
+    if (url.username || url.password || url.search || url.hash) {
+      return "请只填写基础地址，移除账号、密码和查询参数。";
+    }
+    if (/\/(?:messages|responses|chat\/completions)\/?$/iu.test(url.pathname)) {
+      return "请移除地址末尾的调用路径，系统会根据接口协议自动补全。";
+    }
+  } catch {
+    return "请填写完整的接口基础地址，例如 https://api.example.com/v1。";
+  }
+  return null;
+}
 
 export function ProviderForm({
   provider,
@@ -31,298 +46,206 @@ export function ProviderForm({
 }: {
   provider?: Provider;
   onCancel: () => void;
-  onSaved: () => void;
+  onSaved: (saved: Provider) => Promise<void>;
 }) {
-  const isEditing = !!provider;
-
-  const [name, setName] = useState(provider?.name ?? "");
-  const [baseUrl, setBaseUrl] = useState(provider?.baseUrl ?? "");
-  const [apiKey, setApiKey] = useState("");
-  const [format, setFormat] = useState<"openai" | "anthropic" | "alibaba">(
+  const [format, setFormat] = useState<Connection["format"]>(
     provider?.format ?? "openai"
   );
+  const [baseUrl, setBaseUrl] = useState(provider?.baseUrl ?? "");
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const protocol = protocols[format];
+  const needsKey = !provider || provider.baseUrl !== baseUrl.trim();
 
-  const { data: models, mutate: mutateModels } = useSWR<Model[]>(
-    provider ? `/api/settings/providers/${provider.id}/models` : null,
-    fetcher
-  );
+  async function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (saving) {
+      return;
+    }
+    const form = new FormData(event.currentTarget);
+    const name = String(form.get("name") ?? "").trim();
+    const apiKey = String(form.get("apiKey") ?? "").trim();
+    const invalidAddress = addressError(baseUrl.trim());
+    if (!name) {
+      setError("请给这个服务商取一个方便识别的名称。");
+      return;
+    }
+    if (invalidAddress) {
+      setError(invalidAddress);
+      return;
+    }
+    if (needsKey && !apiKey) {
+      setError(
+        provider
+          ? "接口地址已更改，请输入该地址对应的密钥。"
+          : "请填写服务商提供的 API 密钥。"
+      );
+      return;
+    }
+    if (apiKey.length > 4096) {
+      setError("密钥长度超过限制，请检查是否粘贴了其他内容。");
+      return;
+    }
 
-  const [newModelId, setNewModelId] = useState("");
-  const [newModelName, setNewModelName] = useState("");
-
-  async function handleSave() {
     setSaving(true);
+    setError("");
     try {
-      if (isEditing) {
-        const body: Record<string, unknown> = { name, baseUrl, format };
-        if (apiKey) {
-          body.apiKey = apiKey;
-        }
-        await fetch(`/api/settings/providers/${provider.id}`, {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        });
-      } else {
-        if (!apiKey) {
-          toast({ type: "error", description: "API key is required" });
-          setSaving(false);
-          return;
-        }
-        const res = await fetch("/api/settings/providers", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ name, baseUrl, apiKey, format }),
-        });
-        if (!res.ok) {
-          const data = await res.json();
-          toast({
-            type: "error",
-            description: data.error?.formErrors?.[0] ?? "Failed to create",
-          });
-          setSaving(false);
-          return;
-        }
-      }
+      const saved = await requestSettings<Connection>(
+        provider ? `${providerUrl}/${provider.id}` : providerUrl,
+        provider ? "PATCH" : "POST",
+        { name, format, baseUrl: baseUrl.trim(), ...(apiKey && { apiKey }) }
+      );
+      await onSaved({ ...saved, models: provider?.models ?? [] });
       toast({
         type: "success",
-        description: isEditing ? "Provider updated" : "Provider created",
+        description: provider
+          ? "已更新连接信息。"
+          : "已保存服务商，请继续添加模型。",
       });
-      onSaved();
-    } catch {
-      toast({ type: "error", description: "Failed to save provider" });
+    } catch (cause) {
+      setError(
+        errorMessage(cause, "未能保存服务商。请检查接口地址和密钥后重试。")
+      );
     } finally {
       setSaving(false);
     }
   }
 
-  async function handleAddModel() {
-    if (!provider || !newModelId || !newModelName) {
-      return;
-    }
-    try {
-      await fetch(`/api/settings/providers/${provider.id}/models`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          modelId: newModelId,
-          displayName: newModelName,
-        }),
-      });
-      setNewModelId("");
-      setNewModelName("");
-      await mutateModels();
-    } catch {
-      toast({ type: "error", description: "Failed to add model" });
-    }
-  }
-
-  async function handleDeleteModel(modelId: string) {
-    if (!provider) {
-      return;
-    }
-    try {
-      await fetch(
-        `/api/settings/providers/${provider.id}/models?modelId=${modelId}`,
-        { method: "DELETE" }
-      );
-      await mutateModels();
-    } catch {
-      toast({ type: "error", description: "Failed to delete model" });
-    }
-  }
-
-  async function handleToggleModel(modelId: string, isEnabled: boolean) {
-    if (!provider) {
-      return;
-    }
-    try {
-      await fetch(
-        `/api/settings/providers/${provider.id}/models?modelId=${modelId}`,
-        {
-          method: "PATCH",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ isEnabled }),
-        }
-      );
-      await mutateModels();
-    } catch {
-      toast({ type: "error", description: "Failed to toggle model" });
-    }
-  }
-
   return (
-    <div className="max-w-xl space-y-8">
+    <div className="space-y-5">
       <button
-        className="flex items-center gap-1 text-sm text-muted-foreground transition-colors hover:text-foreground"
+        className="inline-flex min-h-11 cursor-pointer items-center gap-2 rounded-md text-muted-foreground text-sm hover:text-foreground"
+        disabled={saving}
         onClick={onCancel}
         type="button"
       >
-        <ArrowLeft className="size-4" />
-        Back to providers
+        <ArrowLeft aria-hidden className="size-4" />
+        {provider ? "返回模型列表" : "返回服务商列表"}
       </button>
-
-      <h2 className="font-semibold text-lg">
-        {isEditing ? "Edit Provider" : "New Provider"}
-      </h2>
-
-      <section className="space-y-5">
-        <div className="space-y-2">
-          <label className="text-sm font-medium" htmlFor="provider-name">
-            Name
-          </label>
-          <input
-            className="w-full rounded-lg border border-input bg-transparent px-3 py-2 text-sm outline-none transition-colors focus:border-ring"
-            id="provider-name"
-            onChange={(e) => setName(e.target.value)}
-            placeholder="e.g. OpenRouter"
-            value={name}
-          />
-        </div>
-
-        <div className="space-y-2">
-          <label className="text-sm font-medium" htmlFor="base-url">
-            Base URL
-          </label>
-          <input
-            className="w-full rounded-lg border border-input bg-transparent px-3 py-2 text-sm outline-none transition-colors focus:border-ring"
-            id="base-url"
-            onChange={(e) => setBaseUrl(e.target.value)}
-            placeholder="https://api.example.com/v1"
-            value={baseUrl}
-          />
-        </div>
-
-        <div className="space-y-2">
-          <label className="text-sm font-medium" htmlFor="api-key">
-            API Key
-          </label>
-          <input
-            className="w-full rounded-lg border border-input bg-transparent px-3 py-2 text-sm outline-none transition-colors focus:border-ring"
-            id="api-key"
-            onChange={(e) => setApiKey(e.target.value)}
-            placeholder={
-              isEditing ? "Leave empty to keep current key" : "sk-..."
-            }
-            type="password"
-            value={apiKey}
-          />
-        </div>
-
-        <div className="space-y-2">
-          <label className="text-sm font-medium" htmlFor="format">
-            Format
-          </label>
-          <select
-            className="w-full cursor-pointer rounded-lg border border-input bg-transparent px-3 py-2 text-sm outline-none"
-            id="format"
-            onChange={(e) =>
-              setFormat(e.target.value as "openai" | "anthropic" | "alibaba")
-            }
-            value={format}
-          >
-            <option value="openai">OpenAI Compatible</option>
-            <option value="anthropic">Anthropic Compatible</option>
-            <option value="alibaba">Alibaba (DashScope)</option>
-          </select>
-        </div>
-
-        <div className="flex justify-end gap-2 pt-2">
-          <Button onClick={onCancel} size="sm" variant="outline">
-            Cancel
-          </Button>
-          <Button
-            disabled={saving || !name || !baseUrl}
-            onClick={handleSave}
-            size="sm"
-          >
-            {saving ? "Saving..." : isEditing ? "Update" : "Create"}
-          </Button>
-        </div>
-      </section>
-
-      {isEditing && (
-        <section className="space-y-5">
-          <h3 className="font-medium text-sm text-muted-foreground uppercase tracking-wide">
-            Models
-          </h3>
-
-          {models && models.length > 0 ? (
-            <div className="space-y-1">
-              {models.map((model) => (
-                <div
-                  className="flex items-center justify-between rounded-lg px-3 py-2 transition-colors hover:bg-accent"
-                  key={model.id}
-                >
-                  <div className="flex items-center gap-3">
-                    <input
-                      checked={model.isEnabled}
-                      className="rounded"
-                      onChange={() =>
-                        handleToggleModel(model.id, !model.isEnabled)
-                      }
-                      type="checkbox"
-                    />
-                    <div>
-                      <p className="text-sm font-medium">{model.displayName}</p>
-                      <p className="text-xs text-muted-foreground">
-                        {model.modelId}
-                      </p>
-                    </div>
-                  </div>
-                  <button
-                    className="rounded-md p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                    onClick={() => handleDeleteModel(model.id)}
-                    type="button"
-                  >
-                    <Trash2 className="size-3.5" />
-                  </button>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <p className="text-sm text-muted-foreground">
-              No models added yet.
-            </p>
-          )}
-
-          <div className="flex items-end gap-2 pt-2">
-            <div className="flex-1 space-y-1">
-              <label className="text-xs font-medium" htmlFor="new-model-id">
-                Model ID
-              </label>
-              <input
-                className="w-full rounded-lg border border-input bg-transparent px-3 py-1.5 text-sm outline-none"
-                id="new-model-id"
-                onChange={(e) => setNewModelId(e.target.value)}
-                placeholder="e.g. gpt-4o"
-                value={newModelId}
-              />
-            </div>
-            <div className="flex-1 space-y-1">
-              <label className="text-xs font-medium" htmlFor="new-model-name">
-                Display Name
-              </label>
-              <input
-                className="w-full rounded-lg border border-input bg-transparent px-3 py-1.5 text-sm outline-none"
-                id="new-model-name"
-                onChange={(e) => setNewModelName(e.target.value)}
-                placeholder="e.g. GPT-4o"
-                value={newModelName}
-              />
-            </div>
-            <Button
-              disabled={!newModelId || !newModelName}
-              onClick={handleAddModel}
-              size="sm"
-              variant="outline"
-            >
-              <Plus className="size-4" />
-            </Button>
+      <div>
+        <h2 className="font-semibold text-lg">
+          {provider ? "编辑连接信息" : "添加服务商"}
+        </h2>
+        <p className="mt-2 text-muted-foreground text-sm leading-6">
+          请核对接口地址。调用时，密钥、对话及相关资料片段会发送到该地址，费用由服务商按你的账户计收。
+        </p>
+      </div>
+      <form
+        className="space-y-5"
+        method="post"
+        noValidate
+        onChange={() => setError("")}
+        onSubmit={save}
+      >
+        <fieldset className="grid min-w-0 gap-5" disabled={saving}>
+          <div className="grid min-w-0 gap-2">
+            <label className="font-medium text-sm" htmlFor="provider-name">
+              服务商名称
+            </label>
+            <Input
+              className="h-11"
+              defaultValue={provider?.name}
+              id="provider-name"
+              maxLength={100}
+              name="name"
+              placeholder="自定义名称，方便在聊天中识别"
+              required
+            />
           </div>
-        </section>
-      )}
+          <div className="grid min-w-0 gap-2">
+            <label className="font-medium text-sm" htmlFor="format">
+              接口协议
+            </label>
+            <select
+              className={selectStyle}
+              id="format"
+              onChange={(event) =>
+                setFormat(event.target.value as Connection["format"])
+              }
+              value={format}
+            >
+              {Object.entries(protocols).map(([id, value]) => (
+                <option key={id} value={id}>
+                  {value.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="grid min-w-0 gap-2">
+            <label className="font-medium text-sm" htmlFor="base-url">
+              接口基础地址（Base URL）
+            </label>
+            <Input
+              aria-describedby="address-hint"
+              autoCapitalize="none"
+              autoComplete="off"
+              className="h-11"
+              id="base-url"
+              maxLength={2048}
+              onChange={(event) => setBaseUrl(event.target.value)}
+              placeholder={protocol.example}
+              required
+              spellCheck={false}
+              type="url"
+              value={baseUrl}
+            />
+            <p
+              className="text-muted-foreground text-xs leading-5"
+              id="address-hint"
+            >
+              选择支持 <code className="font-mono">{protocol.path}</code>{" "}
+              的服务。填写基础地址即可，系统会自动追加这一段路径。
+            </p>
+          </div>
+          <div className="grid min-w-0 gap-2">
+            <label className="font-medium text-sm" htmlFor="api-key">
+              API 密钥
+            </label>
+            <Input
+              aria-describedby="key-hint"
+              autoCapitalize="none"
+              autoComplete="new-password"
+              className="h-11"
+              id="api-key"
+              key={baseUrl.trim()}
+              name="apiKey"
+              placeholder={
+                needsKey ? "粘贴服务商提供的 API Key" : "留空保留原密钥"
+              }
+              required={needsKey}
+              spellCheck={false}
+              type="password"
+            />
+            <p
+              className="text-muted-foreground text-xs leading-5"
+              id="key-hint"
+            >
+              {provider && needsKey
+                ? "接口地址已更改，请重新输入密钥。"
+                : "密钥会在服务器上加密保存。保存配置不会发起模型调用。"}
+            </p>
+          </div>
+        </fieldset>
+        {error && (
+          <p className="text-red-700 text-sm dark:text-red-400" role="alert">
+            {error}
+          </p>
+        )}
+        <div className="flex flex-wrap justify-end gap-3">
+          <Button
+            className="min-h-11"
+            disabled={saving}
+            onClick={onCancel}
+            type="button"
+            variant="outline"
+          >
+            取消
+          </Button>
+          <Button className={primaryStyle} disabled={saving} type="submit">
+            {saving ? "正在保存…" : provider ? "保存更改" : "保存并添加模型"}
+          </Button>
+        </div>
+      </form>
     </div>
   );
 }

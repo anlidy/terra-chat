@@ -36,6 +36,10 @@ export type RetrievalSummary = {
   answerableCount: number;
   unanswerableCount: number;
   errorCount: number;
+  /** One count per case with a hard failure or any timed run using fallback. */
+  incompleteCount: number;
+  vectorErrorCount: number;
+  rerankErrorCount: number;
   documentRecallAtK: number | null;
   goldDocumentCoverageAtK: number | null;
   evidenceCoverageAtK: number | null;
@@ -66,6 +70,10 @@ export type ThresholdSweepRow = {
   evidenceHitRate: number | null;
   falseRetrievalRate: number | null;
   averageKeptChunks: number;
+  keptChunks: number;
+  relevantChunks: number;
+  answerableHits: number;
+  falseRetrievals: number;
 };
 
 export const SWEEP_THRESHOLDS = [
@@ -117,6 +125,20 @@ function metricValues(
   });
 }
 
+export function hasRetrievalFailure(
+  diagnostics?: RetrievalDiagnostics
+): boolean {
+  return Boolean(
+    diagnostics?.vectorError ||
+      diagnostics?.lexicalError ||
+      diagnostics?.rerankError
+  );
+}
+
+function isIncomplete(result: RetrievalCaseResult) {
+  return result.error !== undefined || hasRetrievalFailure(result.diagnostics);
+}
+
 function buildSummary(results: RetrievalCaseResult[]): RetrievalSummary {
   const answerable = results.filter((result) => result.answerable);
   const unanswerable = results.filter((result) => !result.answerable);
@@ -133,6 +155,13 @@ function buildSummary(results: RetrievalCaseResult[]): RetrievalSummary {
     answerableCount: answerable.length,
     unanswerableCount: unanswerable.length,
     errorCount: results.filter((result) => result.error !== undefined).length,
+    incompleteCount: results.filter(isIncomplete).length,
+    vectorErrorCount: results.filter(
+      (result) => result.diagnostics?.vectorError !== undefined
+    ).length,
+    rerankErrorCount: results.filter(
+      (result) => result.diagnostics?.rerankError !== undefined
+    ).length,
     documentRecallAtK: average(metricValues(answerable, "documentRecallAtK")),
     goldDocumentCoverageAtK: average(
       metricValues(answerable, "goldDocumentCoverageAtK")
@@ -194,7 +223,7 @@ export function buildThresholdSweep(
           item.rerankScore !== undefined
       )
     );
-  if (!remoteOnly || minRelevance !== null) {
+  if (!remoteOnly || minRelevance !== null || results.some(isIncomplete)) {
     return null;
   }
 
@@ -203,18 +232,26 @@ export function buildThresholdSweep(
   return SWEEP_THRESHOLDS.map((threshold) => {
     const kept = (result: RetrievalCaseResult) =>
       result.topResults.filter((item) => (item.rerankScore ?? 0) >= threshold);
+    const retained = results.flatMap(kept);
+    const answerableHits = answerable.filter((result) =>
+      kept(result).some((item) => item.relevant)
+    ).length;
+    const falseRetrievals = unanswerable.filter(
+      (result) => kept(result).length > 0
+    ).length;
     return {
       threshold,
-      evidenceHitRate: average(
-        answerable.map((result) =>
-          Number(kept(result).some((item) => item.relevant))
-        )
-      ),
-      falseRetrievalRate: average(
-        unanswerable.map((result) => Number(kept(result).length > 0))
-      ),
-      averageKeptChunks:
-        average(results.map((result) => kept(result).length)) ?? 0,
+      keptChunks: retained.length,
+      relevantChunks: retained.filter((item) => item.relevant).length,
+      answerableHits,
+      falseRetrievals,
+      evidenceHitRate: answerable.length
+        ? answerableHits / answerable.length
+        : null,
+      falseRetrievalRate: unanswerable.length
+        ? falseRetrievals / unanswerable.length
+        : null,
+      averageKeptChunks: retained.length / results.length,
     };
   });
 }
@@ -281,8 +318,14 @@ function renderSampleWarning(summary: RetrievalSummary): string {
     summary.caseCount < 20
       ? `> ⚠️ ${summary.caseCount} cases: P95 is the slowest single case; compare latency across runs with care.`
       : undefined,
+    summary.incompleteCount > 0
+      ? `> ⚠️ ${summary.incompleteCount} cases failed or degraded. This report is not a valid baseline.`
+      : undefined,
+    summary.vectorErrorCount > 0
+      ? `> ⚠️ The vector branch failed on ${summary.vectorErrorCount} cases (including embedding failures).`
+      : undefined,
     summary.lexicalErrorCount > 0
-      ? `> ⚠️ The lexical branch failed on ${summary.lexicalErrorCount} cases; hybrid results fell back to vector only and are not a valid hybrid baseline.`
+      ? `> ⚠️ The lexical branch failed on ${summary.lexicalErrorCount} cases.`
       : undefined,
   ].filter((warning) => warning !== undefined);
   return warnings.length === 0 ? "" : `\n${warnings.join("\n")}\n`;
@@ -301,7 +344,7 @@ function renderStageLatency(summary: RetrievalSummary): string {
 
 function renderThresholdSweep(rows: ThresholdSweepRow[] | null): string {
   if (rows === null) {
-    return "Not available: requires the remote reranker on every case and no threshold during retrieval.";
+    return "Requires complete retrieval, remote reranker scores and no threshold during retrieval.";
   }
   const body = rows
     .map(
@@ -408,6 +451,9 @@ export function renderMarkdownReport(report: RetrievalReport): string {
 | Answerable cases | ${summary.answerableCount} |
 | Unanswerable cases | ${summary.unanswerableCount} |
 | Errors | ${summary.errorCount} |
+| Failed or degraded cases | ${summary.incompleteCount} |
+| Vector branch errors (including embedding) | ${summary.vectorErrorCount} |
+| Reranker errors | ${summary.rerankErrorCount} |
 | Document recall@${metadata.k} | ${formatMetric(summary.documentRecallAtK)} |
 | Gold-document coverage@${metadata.k} | ${formatMetric(summary.goldDocumentCoverageAtK)} |
 | Evidence hit rate@${metadata.k} (Recall@${metadata.k}) | ${formatMetric(summary.recallAtK)} |

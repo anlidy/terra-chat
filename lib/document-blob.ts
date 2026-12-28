@@ -1,4 +1,5 @@
 import { del, get } from "@vercel/blob";
+import { TEXT_STORAGE } from "@/lib/rag/text-document";
 
 type DocumentBlobResult = {
   etag: string | null;
@@ -23,6 +24,10 @@ function privateBlobToken() {
 }
 
 export async function deleteDocumentBlob(url: string) {
+  if (url === TEXT_STORAGE) {
+    // ON DELETE CASCADE already removed the chunk rows.
+    return;
+  }
   if (isPrivateBlobUrl(url)) {
     await del(url, { token: privateBlobToken() });
     return;

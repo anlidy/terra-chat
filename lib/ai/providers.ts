@@ -3,13 +3,12 @@ import { createAnthropic } from "@ai-sdk/anthropic";
 import { createOpenAI } from "@ai-sdk/openai";
 import { customProvider } from "ai";
 import { isTestEnvironment } from "../constants";
-import {
-  getCustomProviderById,
-  getEnabledCustomModelsByUserId,
-  getUserProfile,
-} from "../db/queries";
+import { getEnabledCustomModelsByUserId, getUserProfile } from "../db/queries";
+import type { CustomProvider } from "../db/schema";
 import { decrypt } from "../encryption";
 import { ChatbotError } from "../errors";
+import { providerFetch } from "./provider-network";
+import { READER_ID } from "./reader-mode";
 
 export const myProvider = isTestEnvironment
   ? (() => {
@@ -31,46 +30,40 @@ export const myProvider = isTestEnvironment
   : null;
 
 function createProviderInstance(
-  format: "openai" | "anthropic" | "alibaba",
+  format: CustomProvider["format"],
   baseUrl: string,
   apiKey: string
 ) {
+  const fetch = providerFetch(baseUrl);
   if (format === "anthropic") {
-    return createAnthropic({ baseURL: baseUrl, apiKey });
+    return createAnthropic({ baseURL: baseUrl, apiKey, fetch });
   }
   if (format === "alibaba") {
-    return createAlibaba({ baseURL: baseUrl, apiKey });
+    return createAlibaba({ baseURL: baseUrl, apiKey, fetch });
   }
-  return createOpenAI({ baseURL: baseUrl, apiKey });
+  const openai = createOpenAI({ baseURL: baseUrl, apiKey, fetch });
+  return format === "openai-chat" ? openai.chat : openai;
+}
+
+export async function enabledConnection(modelId: string, userId: string) {
+  const enabled = await getEnabledCustomModelsByUserId({ userId });
+  return enabled.find(
+    ({ provider, model }) => `${provider.id}/${model.modelId}` === modelId
+  );
 }
 
 export async function getLanguageModel(modelId: string, userId: string) {
-  if (isTestEnvironment && myProvider) {
+  if (isTestEnvironment && myProvider && !modelId.includes("/")) {
     return myProvider.languageModel(modelId);
   }
-
-  const slashIndex = modelId.indexOf("/");
-  if (slashIndex === -1) {
-    throw new Error(`Invalid model ID format: ${modelId}`);
+  const connection = await enabledConnection(modelId, userId);
+  if (!connection) {
+    throw new ChatbotError("forbidden:chat");
   }
-
-  const providerId = modelId.slice(0, slashIndex);
-  const rawModelId = modelId.slice(slashIndex + 1);
-
-  const provider = await getCustomProviderById({ id: providerId });
-  if (!provider) {
-    throw new Error(`Provider not found: ${providerId}`);
-  }
-  if (provider.userId !== userId) {
-    throw new ChatbotError(
-      "forbidden:chat",
-      "Provider does not belong to the current user"
-    );
-  }
-  if (!provider.isEnabled) {
-    throw new Error(`Provider is disabled: ${provider.name}`);
-  }
-
+  const {
+    provider,
+    model: { modelId: rawModelId },
+  } = connection;
   const apiKey = decrypt(provider.apiKey);
   const instance = createProviderInstance(
     provider.format,
@@ -85,6 +78,9 @@ async function getSystemModel(userId: string) {
   const profile = await getUserProfile({ userId });
   const systemModelId = profile?.preferences?.defaultModel;
 
+  if (systemModelId === READER_ID) {
+    throw new Error("Select a language model in settings.");
+  }
   if (systemModelId) {
     // Validate model ID format before calling getLanguageModel
     if (typeof systemModelId === "string" && systemModelId.includes("/")) {

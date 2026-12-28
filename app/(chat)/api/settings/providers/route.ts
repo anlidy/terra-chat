@@ -1,10 +1,11 @@
 import { auth } from "@/app/(auth)/auth";
+import { providerSettings } from "@/lib/ai/provider-settings";
 import {
   createCustomProvider,
   getCustomModels,
   getCustomProviders,
 } from "@/lib/db/queries";
-import { decrypt, encrypt, maskApiKey } from "@/lib/encryption";
+import { encrypt } from "@/lib/encryption";
 import { ChatbotError } from "@/lib/errors";
 import { createProviderSchema } from "@/lib/settings-schemas";
 
@@ -19,11 +20,8 @@ export async function GET() {
   const result = await Promise.all(
     providers.map(async (p) => {
       const models = await getCustomModels({ providerId: p.id });
-      const plainKey = decrypt(p.apiKey);
       return {
-        ...p,
-        apiKey: p.apiKey,
-        apiKeyPreview: maskApiKey(plainKey),
+        ...providerSettings(p),
         modelCount: models.length,
         models,
       };
@@ -62,12 +60,5 @@ export async function POST(request: Request) {
     format,
   });
 
-  return Response.json(
-    {
-      ...provider,
-      apiKey: provider.apiKey,
-      apiKeyPreview: maskApiKey(apiKey),
-    },
-    { status: 201 }
-  );
+  return Response.json(providerSettings(provider), { status: 201 });
 }

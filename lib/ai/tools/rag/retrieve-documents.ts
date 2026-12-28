@@ -1,14 +1,17 @@
 import { tool } from "ai";
 import { z } from "zod";
 import { getDocumentsByChat, getRetrievalScopeForChat } from "@/lib/db/queries";
+import type { CitationBook } from "@/lib/rag/citations";
 import { retrieveDocumentChunks } from "@/lib/rag/retrieve";
 
 export const retrieveDocuments = ({
   chatId,
   userId,
+  book,
 }: {
   chatId: string;
   userId: string;
+  book: CitationBook;
 }) =>
   tool({
     description: `Retrieve relevant content from documents available to this conversation. Project chats can search both project knowledge and chat-specific attachments.
@@ -47,7 +50,7 @@ Examples:
           "Optional array of document IDs to limit search scope. If not provided, searches all ready documents. Use getDocumentsStatus tool to get document IDs."
         ),
     }),
-    execute: async ({ query, documentIds }) => {
+    execute: async ({ query, documentIds }, { abortSignal }) => {
       // Check if documents exist
       const docs = await getDocumentsByChat({ chatId, userId });
       if (docs.length === 0) {
@@ -87,11 +90,10 @@ Examples:
       const chunks = await retrieveDocumentChunks({
         scope,
         query,
+        signal: abortSignal,
+        strategy: process.env.ZHIPU_API_KEY ? "hybrid" : "lexical",
         documentIds: readyDocs.map((d) => d.id),
       });
-      console.log(
-        `[RAG Tool] Retrieved ${chunks.length} chunks for query: ${query}`
-      );
       if (chunks.length === 0) {
         // Every candidate fell below the relevance threshold
         return {
@@ -100,19 +102,12 @@ Examples:
           chunks: [],
         };
       }
-      return chunks.map((c) => ({
-        chunkId: c.chunkId,
-        resourceId: c.resourceId,
-        content: c.content,
-        fileName: c.fileName,
-        chunkIndex: c.chunkIndex,
-        pageNumber: c.pageNumber,
-        fusionScore: c.fusionScore,
-        rerankScore: c.rerankScore,
-        citation:
-          c.pageNumber === null
-            ? c.fileName
-            : `${c.fileName} (Page ${c.pageNumber})`,
-      }));
+      return chunks.map((chunk) => book.register(chunk));
     },
+    toModelOutput: ({ output }) => ({
+      type: "text" as const,
+      value: JSON.stringify(
+        Array.isArray(output) ? output.map(book.excerpt) : output
+      ),
+    }),
   });

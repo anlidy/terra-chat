@@ -9,14 +9,13 @@ test.describe("Chat API Integration", () => {
     await chatPage.goto();
   });
 
-  test("sends message and receives AI response", async ({ chatPage, page }) => {
+  test("reader explains when no sample matches", async ({ chatPage, page }) => {
     await chatPage.sendUserMessage("Hello");
 
     const assistantMessage = page.locator("[data-role='assistant']").first();
     await expect(assistantMessage).toBeVisible({ timeout: 30_000 });
 
-    const content = await assistantMessage.textContent();
-    expect(content?.length).toBeGreaterThan(0);
+    await expect(assistantMessage).toContainText("示例资料里没有找到");
   });
 
   test("redirects to /chat/:id after sending message", async ({

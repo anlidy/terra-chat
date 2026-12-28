@@ -7,6 +7,7 @@ import type { updateDocument } from "./ai/tools/artifacts/update-document";
 import type { generateImage } from "./ai/tools/generate-image";
 import type { getWeather } from "./ai/tools/weather/get-weather";
 import type { Suggestion } from "./db/schema";
+import type { DocumentSource } from "./rag/citations";
 
 export type DataPart = { type: "append-message"; message: string };
 
@@ -33,6 +34,8 @@ export type ChatTools = {
 };
 
 export type CustomUIDataTypes = {
+  citation: DocumentSource;
+  reader: boolean;
   textDelta: string;
   imageDelta: string;
   sheetDelta: string;
@@ -60,4 +63,5 @@ export type Attachment = {
   resourceId?: string;
   /** Knowledge collection the document was attached to (chat or project). */
   collectionId?: string;
+  alreadyAttached?: boolean;
 };

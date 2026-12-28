@@ -1,13 +1,13 @@
 "use client";
 
-import { X } from "lucide-react";
+import { ArrowLeft, Plug, UserRound } from "lucide-react";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import { cn } from "@/lib/utils";
 
 const tabs = [
-  { label: "General", href: "/settings/general" },
-  { label: "Providers", href: "/settings/providers" },
+  { label: "个人设置", href: "/settings/general", icon: UserRound },
+  { label: "模型服务", href: "/settings/providers", icon: Plug },
 ];
 
 export default function SettingsLayout({
@@ -16,44 +16,42 @@ export default function SettingsLayout({
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
-  const router = useRouter();
 
   return (
-    <div className="flex h-full min-h-dvh flex-col bg-background">
-      <header className="flex items-center justify-between px-6 py-5">
-        <h1 className="font-semibold text-xl">Settings</h1>
-        <button
-          className="cursor-pointer rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-          onClick={() => router.push("/")}
-          type="button"
+    <div className="mx-auto min-h-dvh w-full min-w-0 max-w-3xl bg-background px-5 pt-4 pb-12 sm:px-8 sm:pt-8">
+      <header className="flex items-center justify-between gap-4">
+        <h1 className="font-semibold text-2xl">设置</h1>
+        <Link
+          className="inline-flex min-h-11 items-center gap-2 rounded-md px-2 text-sm text-teal-800 hover:bg-accent focus-visible:outline-2 dark:text-teal-300"
+          href="/"
+          prefetch={false}
         >
-          <X className="size-5" />
-        </button>
+          <ArrowLeft aria-hidden className="size-4" />
+          返回聊天
+        </Link>
       </header>
-
-      <div className="flex flex-1 overflow-hidden">
-        <nav className="flex w-48 shrink-0 flex-col gap-0.5 px-4 pt-1">
-          {tabs.map((tab) => {
-            const isActive = pathname.startsWith(tab.href);
-            return (
-              <Link
-                className={cn(
-                  "rounded-lg px-3 py-2 text-sm font-medium transition-colors",
-                  isActive
-                    ? "bg-accent text-accent-foreground"
-                    : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-                )}
-                href={tab.href}
-                key={tab.href}
-              >
-                {tab.label}
-              </Link>
-            );
-          })}
-        </nav>
-
-        <main className="flex-1 overflow-y-auto px-8 py-2">{children}</main>
-      </div>
+      <nav aria-label="设置" className="mt-4 flex gap-6 border-b">
+        {tabs.map(({ label, href, icon: Icon }) => {
+          const active = pathname === href;
+          return (
+            <Link
+              aria-current={active ? "page" : undefined}
+              className={cn(
+                "-mb-px inline-flex min-h-11 items-center gap-2 border-b-2 px-1 font-medium text-sm transition-colors motion-reduce:transition-none",
+                active
+                  ? "border-current text-teal-800 dark:text-teal-300"
+                  : "border-transparent text-muted-foreground hover:text-foreground"
+              )}
+              href={href}
+              key={href}
+            >
+              <Icon aria-hidden className="size-4" />
+              {label}
+            </Link>
+          );
+        })}
+      </nav>
+      <div className="mt-6 sm:mt-8">{children}</div>
     </div>
   );
 }

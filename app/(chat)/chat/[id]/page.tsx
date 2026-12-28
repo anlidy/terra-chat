@@ -6,6 +6,7 @@ import { auth } from "@/app/(auth)/auth";
 import { Chat } from "@/components/chat";
 import { DataStreamHandler } from "@/components/data-stream-handler";
 import { getCustomModelsForUser } from "@/lib/ai/custom-models";
+import { selectModel } from "@/lib/ai/reader-mode";
 import {
   getChatById,
   getDocumentsByChat,
@@ -13,6 +14,7 @@ import {
   getProjectById,
   getUserProfile,
 } from "@/lib/db/queries";
+import { publicMessageParts } from "@/lib/rag/citations";
 import { convertToUIMessages } from "@/lib/utils";
 
 export default function Page(props: { params: Promise<{ id: string }> }) {
@@ -51,26 +53,25 @@ async function ChatPage({ params }: { params: Promise<{ id: string }> }) {
     id,
   });
 
-  const uiMessages = convertToUIMessages(messagesFromDb);
+  const isReadonly = session.user.id !== chat.userId;
+  const uiMessages = convertToUIMessages(messagesFromDb).map((item) =>
+    isReadonly ? { ...item, parts: publicMessageParts(item.parts) } : item
+  );
 
   const cookieStore = await cookies();
   const chatModelFromCookie = cookieStore.get("chat-model");
 
-  let fallbackModel = "";
-  if (session.user) {
-    const profile = await getUserProfile({ userId: session.user.id });
-    if (profile?.preferences?.defaultModel) {
-      fallbackModel = profile.preferences.defaultModel;
-    }
-    if (!fallbackModel) {
-      const models = await getCustomModelsForUser(session.user.id);
-      if (models.length > 0) {
-        fallbackModel = models[0].id;
-      }
-    }
-  }
-
-  const chatModel = chatModelFromCookie?.value || fallbackModel;
+  const [models, profile] = session?.user
+    ? await Promise.all([
+        getCustomModelsForUser(session.user.id),
+        getUserProfile({ userId: session.user.id }),
+      ])
+    : [[], null];
+  const chatModel = selectModel(
+    models,
+    chatModelFromCookie?.value,
+    profile?.preferences?.defaultModel
+  );
   const [project, documents] = await Promise.all([
     chat.projectId
       ? getProjectById({ id: chat.projectId, userId: session.user.id })
@@ -85,7 +86,7 @@ async function ChatPage({ params }: { params: Promise<{ id: string }> }) {
         id={chat.id}
         initialChatModel={chatModel}
         initialMessages={uiMessages}
-        isReadonly={session?.user?.id !== chat.userId}
+        isReadonly={isReadonly}
         project={project ? { id: project.id, name: project.name } : null}
         readyResourceCount={
           documents.filter((document) => document.status === "ready").length

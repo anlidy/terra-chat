@@ -1,10 +1,11 @@
 import { auth } from "@/app/(auth)/auth";
+import { providerSettings } from "@/lib/ai/provider-settings";
 import {
   deleteCustomProvider,
   getCustomProviderById,
   updateCustomProvider,
 } from "@/lib/db/queries";
-import { decrypt, encrypt, maskApiKey } from "@/lib/encryption";
+import { encrypt } from "@/lib/encryption";
 import { ChatbotError } from "@/lib/errors";
 import { updateProviderSchema } from "@/lib/settings-schemas";
 
@@ -38,21 +39,19 @@ export async function PATCH(
 
   const updates = { ...parsed.data };
   if (
-    updates.apiKey &&
-    updates.apiKey.length > 0 &&
-    !updates.apiKey.includes("...")
+    updates.baseUrl &&
+    updates.baseUrl !== provider.baseUrl &&
+    !updates.apiKey
   ) {
-    updates.apiKey = encrypt(updates.apiKey);
-  } else {
-    updates.apiKey = undefined;
+    return Response.json(
+      { error: "更换接口地址时，请重新填写密钥。" },
+      { status: 400 }
+    );
   }
+  updates.apiKey = updates.apiKey ? encrypt(updates.apiKey) : undefined;
 
   const updated = await updateCustomProvider({ id, ...updates });
-  return Response.json({
-    ...updated,
-    apiKey: updated.apiKey,
-    apiKeyPreview: maskApiKey(decrypt(updated.apiKey)),
-  });
+  return Response.json(providerSettings(updated));
 }
 
 export async function DELETE(

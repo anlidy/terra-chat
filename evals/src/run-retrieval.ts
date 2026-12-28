@@ -84,12 +84,18 @@ export function offsetEvidencePages(
       };
 }
 
-/** Median of each stage across runs; counts and errors from the first run. */
+/** Use first-run counts, stage medians and any failures from timed runs. */
 export function mergeDiagnostics(
   runs: RetrievalDiagnostics[]
 ): RetrievalDiagnostics {
   const [first = {}] = runs;
   const merged: RetrievalDiagnostics = { ...first };
+  for (const field of ["vectorError", "lexicalError", "rerankError"] as const) {
+    const failed = runs.find((run) => run[field] !== undefined);
+    if (failed) {
+      merged[field] = failed[field];
+    }
+  }
   for (const field of [
     "embedMs",
     "vectorMs",
@@ -232,11 +238,14 @@ export async function runRetrieval(
       for (let run = 0; run < repeat; run += 1) {
         const diagnostics: RetrievalDiagnostics = {};
         const startedAt = performance.now();
-        const runChunks = await retrieve(evalCase.query, diagnostics);
-        latencies.push(performance.now() - startedAt);
         diagnosticRuns.push(diagnostics);
-        if (run === 0) {
-          chunks = runChunks;
+        try {
+          const runChunks = await retrieve(evalCase.query, diagnostics);
+          if (run === 0) {
+            chunks = runChunks;
+          }
+        } finally {
+          latencies.push(performance.now() - startedAt);
         }
       }
       for (const chunk of chunks) {
@@ -346,7 +355,10 @@ if (require.main === module) {
       args: process.argv.slice(2),
     });
     try {
-      await runRetrieval(config);
+      const report = await runRetrieval(config);
+      if (report.summary.incompleteCount > 0) {
+        process.exitCode = 1;
+      }
     } finally {
       const { closeDatabaseConnection } = await import("../../lib/db/queries");
       await closeDatabaseConnection();

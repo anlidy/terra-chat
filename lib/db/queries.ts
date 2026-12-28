@@ -7,10 +7,12 @@ import {
   count,
   desc,
   eq,
+  exists,
   getTableColumns,
   gt,
   gte,
   inArray,
+  isNotNull,
   isNull,
   lt,
   type SQL,
@@ -22,10 +24,12 @@ import type { ArtifactKind } from "@/components/artifact";
 import { canReuseResource, findOrphanedResourceIds } from "@/lib/rag/dedup";
 import { buildTsQuery } from "@/lib/rag/lexical-query";
 import { resolveChatCollectionIds } from "@/lib/rag/scope";
+import { TEXT_STORAGE } from "@/lib/rag/text-document";
 import { ChatbotError } from "../errors";
 import { generateUUID } from "../utils";
 import {
   type Chat,
+  type CustomProvider,
   chat,
   collectionResource,
   customModel,
@@ -65,10 +69,16 @@ if (!postgresUrl) {
   throw new Error("POSTGRES_URL is required");
 }
 
+const isLoopbackDb = ["localhost", "127.0.0.1", "[::1]"].includes(
+  new URL(postgresUrl).hostname
+);
 const client =
   globalForDb._postgresClient ??
   postgres(postgresUrl, {
-    ssl: process.env.NODE_ENV === "production" ? "require" : "prefer",
+    ssl:
+      process.env.NODE_ENV === "production" && !isLoopbackDb
+        ? "require"
+        : "prefer",
     connect_timeout: 60,
     idle_timeout: 30,
     max_lifetime: 60 * 30,
@@ -148,7 +158,7 @@ export async function createUser(email: string, password: string) {
 }
 
 export async function createGuestUser() {
-  const email = `guest-${Date.now()}`;
+  const email = `guest-${generateUUID()}`;
   const password = generateHashedPassword(generateUUID());
 
   try {
@@ -641,13 +651,24 @@ export async function saveMessages({ messages }: { messages: DBMessage[] }) {
 
 export async function updateMessage({
   id,
+  chatId,
   parts,
 }: {
   id: string;
+  chatId: string;
   parts: DBMessage["parts"];
 }) {
   try {
-    return await db.update(message).set({ parts }).where(eq(message.id, id));
+    return await db
+      .update(message)
+      .set({ parts })
+      .where(
+        and(
+          eq(message.id, id),
+          eq(message.chatId, chatId),
+          eq(message.role, "assistant")
+        )
+      );
   } catch (error) {
     throw new ChatbotError("bad_request:database", error);
   }
@@ -1051,7 +1072,7 @@ export async function createCustomProvider({
   name: string;
   baseUrl: string;
   apiKey: string;
-  format: "openai" | "anthropic" | "alibaba";
+  format: CustomProvider["format"];
 }) {
   try {
     const [provider] = await db
@@ -1080,7 +1101,7 @@ export async function updateCustomProvider({
   name?: string;
   baseUrl?: string;
   apiKey?: string;
-  format?: "openai" | "anthropic" | "alibaba";
+  format?: CustomProvider["format"];
   isEnabled?: boolean;
 }) {
   try {
@@ -1240,6 +1261,8 @@ export async function insertDocumentResource({
   fileSize,
   contentHash,
   pipelineVersion,
+  textChunks,
+  resourceLimit,
 }: {
   userId: string;
   collectionId: string;
@@ -1250,7 +1273,12 @@ export async function insertDocumentResource({
   fileSize: number;
   contentHash: string;
   pipelineVersion: string;
+  textChunks?: Array<{ content: string; searchText: string }>;
+  resourceLimit?: number;
 }) {
+  if (fileUrl === TEXT_STORAGE && !textChunks?.length) {
+    throw new Error("A text resource must include at least one chunk");
+  }
   try {
     return await db.transaction(async (tx) => {
       const [ownedCollection] = await tx
@@ -1267,6 +1295,22 @@ export async function insertDocumentResource({
         throw new ChatbotError("not_found:database", "Collection not found");
       }
 
+      if (resourceLimit !== undefined) {
+        // Serialize uploads from the same guest across tabs and collections.
+        await tx
+          .select({ id: user.id })
+          .from(user)
+          .where(eq(user.id, userId))
+          .for("update");
+        const [usage] = await tx
+          .select({ total: count() })
+          .from(documentResource)
+          .where(eq(documentResource.userId, userId));
+        if (usage.total >= resourceLimit) {
+          throw new ChatbotError("rate_limit:document");
+        }
+      }
+
       const [resource] = await tx
         .insert(documentResource)
         .values({
@@ -1278,7 +1322,7 @@ export async function insertDocumentResource({
           fileSize,
           contentHash,
           pipelineVersion,
-          status: "queued",
+          status: textChunks ? "ready" : "queued",
         })
         .returning();
       await tx.insert(collectionResource).values({
@@ -1289,9 +1333,21 @@ export async function insertDocumentResource({
         .update(project)
         .set({ updatedAt: new Date() })
         .where(eq(project.collectionId, collectionId));
+      if (textChunks) {
+        await tx.insert(documentChunk).values(
+          textChunks.map((chunk, chunkIndex) => ({
+            ...chunk,
+            chunkIndex,
+            resourceId: resource.id,
+          }))
+        );
+      }
       const [job] = await tx
         .insert(ingestionJob)
-        .values({ resourceId: resource.id })
+        .values({
+          resourceId: resource.id,
+          ...(textChunks ? { status: "ready" as const, progress: 100 } : {}),
+        })
         .returning();
       return { resource, job };
     });
@@ -1347,6 +1403,47 @@ export async function updateIngestionStatus({
   } catch (error) {
     throw new ChatbotError("bad_request:database", error);
   }
+}
+
+// Keep both links visible when the same resource is shared by the project
+// and attached directly. Removing one link must leave the other intact.
+export async function listChatResources({
+  chatId,
+  userId,
+}: {
+  chatId: string;
+  userId: string;
+}) {
+  return await db
+    .select({
+      id: documentResource.id,
+      fileName: documentResource.fileName,
+      status: documentResource.status,
+      collectionId: collectionResource.collectionId,
+      isAttachment: sql<boolean>`${collectionResource.collectionId} = ${chat.collectionId}`,
+    })
+    .from(chat)
+    .leftJoin(
+      project,
+      and(eq(project.id, chat.projectId), eq(project.userId, userId))
+    )
+    .innerJoin(
+      collectionResource,
+      sql`${collectionResource.collectionId} in (${chat.collectionId}, ${project.collectionId})`
+    )
+    .innerJoin(
+      documentResource,
+      eq(documentResource.id, collectionResource.resourceId)
+    )
+    .where(
+      and(
+        eq(chat.id, chatId),
+        eq(chat.userId, userId),
+        eq(documentResource.userId, userId),
+        eq(collectionResource.isEnabled, true)
+      )
+    )
+    .orderBy(asc(documentResource.createdAt));
 }
 
 export async function getDocumentsByChat({
@@ -1444,6 +1541,83 @@ export async function getDocumentsByCollection({
   } catch (error) {
     throw new ChatbotError("bad_request:database", error);
   }
+}
+
+// Recheck ownership and live collection membership in the same statement.
+// A citation in history cannot grant access after a move, unlink or reindex.
+export async function getChatExcerpt({
+  chatId,
+  userId,
+  chunkId,
+}: {
+  chatId: string;
+  userId: string;
+  chunkId: string;
+}) {
+  try {
+    const [row] = await db
+      .select({
+        ...searchColumns,
+        mimeType: documentResource.mimeType,
+      })
+      .from(chat)
+      .leftJoin(
+        project,
+        and(eq(chat.projectId, project.id), eq(project.userId, userId))
+      )
+      .innerJoin(
+        collectionResource,
+        sql`${collectionResource.collectionId} in (${chat.collectionId}, ${project.collectionId})`
+      )
+      .innerJoin(
+        documentResource,
+        eq(documentResource.id, collectionResource.resourceId)
+      )
+      .innerJoin(
+        documentChunk,
+        eq(documentChunk.resourceId, documentResource.id)
+      )
+      .where(
+        and(
+          eq(chat.id, chatId),
+          eq(chat.userId, userId),
+          eq(documentResource.userId, userId),
+          eq(documentResource.status, "ready"),
+          eq(collectionResource.isEnabled, true),
+          eq(documentChunk.id, chunkId)
+        )
+      )
+      .limit(1);
+    return row ?? null;
+  } catch (error) {
+    throw new ChatbotError("bad_request:database", error);
+  }
+}
+
+export async function readStoredText({
+  userId,
+  resourceId,
+}: {
+  userId: string;
+  resourceId: string;
+}) {
+  const chunks = await db
+    .select({ content: documentChunk.content })
+    .from(documentChunk)
+    .innerJoin(
+      documentResource,
+      eq(documentResource.id, documentChunk.resourceId)
+    )
+    .where(
+      and(
+        eq(documentResource.userId, userId),
+        eq(documentResource.id, resourceId),
+        eq(documentResource.fileUrl, TEXT_STORAGE),
+        eq(documentResource.status, "ready")
+      )
+    )
+    .orderBy(asc(documentChunk.chunkIndex));
+  return chunks.length ? chunks.map((row) => row.content).join("") : null;
 }
 
 export async function getDocumentResourceById({
@@ -1588,7 +1762,7 @@ export async function linkResourceToCollection({
   resourceId: string;
 }) {
   try {
-    await db.transaction(async (tx) => {
+    return await db.transaction(async (tx) => {
       const [ownedCollection] = await tx
         .select({ id: knowledgeCollection.id })
         .from(knowledgeCollection)
@@ -1602,14 +1776,16 @@ export async function linkResourceToCollection({
       if (!ownedCollection) {
         throw new ChatbotError("not_found:database", "Collection not found");
       }
-      await tx
+      const inserted = await tx
         .insert(collectionResource)
         .values({ collectionId, resourceId })
-        .onConflictDoNothing();
+        .onConflictDoNothing()
+        .returning({ id: collectionResource.resourceId });
       await tx
         .update(project)
         .set({ updatedAt: new Date() })
         .where(eq(project.collectionId, collectionId));
+      return inserted.length > 0;
     });
   } catch (error) {
     if (error instanceof ChatbotError) {
@@ -1717,13 +1893,88 @@ export async function updateChunkSearchTexts(
   }
 }
 
+// The postgres.js query handle supports cancellation, while Drizzle's
+// thenable only exposes execution. Keep Drizzle's parameterized SQL and
+// explicit aliases so the driver's object rows have the same field names.
+const searchColumns = {
+  chunkId: sql<string>`${documentChunk.id}`.as("chunkId"),
+  resourceId: documentChunk.resourceId,
+  content: documentChunk.content,
+  chunkIndex: documentChunk.chunkIndex,
+  fileName: documentResource.fileName,
+  pageNumber: documentChunk.pageNumber,
+};
+
+async function runSearchQuery<Row extends postgres.Row>(
+  statement: Promise<Row[]> & {
+    toSQL(): { sql: string; params: unknown[] };
+  },
+  signal?: AbortSignal
+): Promise<Row[]> {
+  const timeout = AbortSignal.timeout(8000);
+  const deadline = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  deadline.throwIfAborted();
+  const compiled = statement.toSQL();
+  if (
+    !compiled.params.every(
+      (value) =>
+        typeof value === "string" ||
+        typeof value === "number" ||
+        typeof value === "boolean"
+    )
+  ) {
+    throw new Error("Unexpected search parameter type");
+  }
+  const pending = client.unsafe<Row[]>(compiled.sql, compiled.params);
+  const cancel = () => pending.cancel();
+  deadline.addEventListener("abort", cancel, { once: true });
+  try {
+    const rows = await pending;
+    // A result can cross an in-flight cancellation packet.
+    deadline.throwIfAborted();
+    return rows;
+  } catch (error) {
+    deadline.throwIfAborted();
+    throw error;
+  } finally {
+    deadline.removeEventListener("abort", cancel);
+  }
+}
+
+// A resource can belong to both the project and the current chat. A join
+// would spend two positions in the candidate limit on the same chunk.
+function searchableDocument(
+  scope: { principalId: string; collectionIds: string[] },
+  documentIds?: string[]
+) {
+  return and(
+    eq(documentResource.userId, scope.principalId),
+    eq(documentResource.status, "ready"),
+    documentIds ? inArray(documentResource.id, documentIds) : undefined,
+    exists(
+      db
+        .select({ one: sql`1` })
+        .from(collectionResource)
+        .where(
+          and(
+            eq(collectionResource.resourceId, documentResource.id),
+            inArray(collectionResource.collectionId, scope.collectionIds),
+            eq(collectionResource.isEnabled, true)
+          )
+        )
+    )
+  );
+}
+
 export async function similaritySearch({
   scope,
+  signal,
   embedding,
   documentIds,
   limit = 5,
 }: {
   scope: { principalId: string; collectionIds: string[] };
+  signal?: AbortSignal;
   embedding: number[];
   documentIds?: string[];
   limit?: number;
@@ -1731,37 +1982,25 @@ export async function similaritySearch({
   try {
     const embeddingStr = `[${embedding.join(",")}]`;
     const vectorDistance = sql<number>`${documentChunk.embedding} <=> ${embeddingStr}::vector`;
-    const conditions = [
-      eq(documentResource.userId, scope.principalId),
-      inArray(collectionResource.collectionId, scope.collectionIds),
-      eq(collectionResource.isEnabled, true),
-      eq(documentResource.status, "ready"),
-    ];
-    if (documentIds && documentIds.length > 0) {
-      conditions.push(inArray(documentResource.id, documentIds));
-    }
-    return await db
+    const statement = db
       .select({
-        chunkId: documentChunk.id,
-        resourceId: documentResource.id,
-        content: documentChunk.content,
-        chunkIndex: documentChunk.chunkIndex,
-        fileName: documentResource.fileName,
-        pageNumber: documentChunk.pageNumber,
-        vectorDistance,
+        ...searchColumns,
+        vectorDistance: vectorDistance.as("vectorDistance"),
       })
       .from(documentChunk)
       .innerJoin(
         documentResource,
         eq(documentChunk.resourceId, documentResource.id)
       )
-      .innerJoin(
-        collectionResource,
-        eq(collectionResource.resourceId, documentResource.id)
+      .where(
+        and(
+          searchableDocument(scope, documentIds),
+          isNotNull(documentChunk.embedding)
+        )
       )
-      .where(and(...conditions))
       .orderBy(vectorDistance)
       .limit(limit);
+    return await runSearchQuery(statement, signal);
   } catch (error) {
     throw new ChatbotError("bad_request:database", error);
   }
@@ -1776,11 +2015,13 @@ export async function similaritySearch({
  */
 export async function lexicalSearch({
   scope,
+  signal,
   query,
   documentIds,
   limit = 20,
 }: {
   scope: { principalId: string; collectionIds: string[] };
+  signal?: AbortSignal;
   query: string;
   documentIds?: string[];
   limit?: number;
@@ -1794,39 +2035,25 @@ export async function lexicalSearch({
     const searchVector = sql`to_tsvector('simple', coalesce(${documentChunk.searchText}, ${documentChunk.content}))`;
     const lexicalRank = sql<number>`ts_rank_cd(${searchVector}, to_tsquery('simple', ${tsQuery}))`;
 
-    const conditions: SQL[] = [
-      eq(documentResource.userId, scope.principalId),
-      inArray(collectionResource.collectionId, scope.collectionIds),
-      eq(collectionResource.isEnabled, true),
-      eq(documentResource.status, "ready"),
-      sql`${searchVector} @@ to_tsquery('simple', ${tsQuery})`,
-    ];
-    if (documentIds && documentIds.length > 0) {
-      conditions.push(inArray(documentResource.id, documentIds));
-    }
-
-    return await db
+    const statement = db
       .select({
-        chunkId: documentChunk.id,
-        resourceId: documentResource.id,
-        content: documentChunk.content,
-        chunkIndex: documentChunk.chunkIndex,
-        fileName: documentResource.fileName,
-        pageNumber: documentChunk.pageNumber,
-        lexicalRank,
+        ...searchColumns,
+        lexicalRank: lexicalRank.as("lexicalRank"),
       })
       .from(documentChunk)
       .innerJoin(
         documentResource,
         eq(documentChunk.resourceId, documentResource.id)
       )
-      .innerJoin(
-        collectionResource,
-        eq(collectionResource.resourceId, documentResource.id)
+      .where(
+        and(
+          searchableDocument(scope, documentIds),
+          sql`${searchVector} @@ to_tsquery('simple', ${tsQuery})`
+        )
       )
-      .where(and(...conditions))
       .orderBy(sql`${lexicalRank} DESC`)
       .limit(limit);
+    return await runSearchQuery(statement, signal);
   } catch (error) {
     throw new ChatbotError("bad_request:database", error);
   }

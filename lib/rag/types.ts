@@ -46,7 +46,21 @@ export type RetrievalDiagnostics = {
   rerankMs?: number;
   vectorCount?: number;
   lexicalCount?: number;
+  /** Stable codes, never raw query text, SQL, HTTP bodies or provider errors. */
+  vectorError?: string;
   lexicalError?: string;
+  rerankError?: string;
   /** Chunks removed by the minimum rerank score. */
   thresholdDropped?: number;
 };
+
+/** A failed strategy must not look like a successful search with no matches. */
+export class RetrievalUnavailableError extends Error {
+  readonly strategy: RetrievalStrategy;
+
+  constructor(strategy: RetrievalStrategy, reasons: string[]) {
+    super(`Retrieval unavailable (${strategy}): ${reasons.join(", ")}`);
+    this.name = "RetrievalUnavailableError";
+    this.strategy = strategy;
+  }
+}

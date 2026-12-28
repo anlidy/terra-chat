@@ -3,7 +3,9 @@
 import type { UseChatHelpers } from "@ai-sdk/react";
 import type { UIMessage } from "ai";
 import equal from "fast-deep-equal";
-import { CheckIcon } from "lucide-react";
+import { CheckIcon, ChevronDownIcon, SlidersHorizontal } from "lucide-react";
+import Link from "next/link";
+import { useSession } from "next-auth/react";
 import {
   type ChangeEvent,
   type Dispatch,
@@ -28,6 +30,8 @@ import {
   ModelSelectorTrigger,
 } from "@/components/ai-elements/model-selector";
 import type { ChatModel } from "@/lib/ai/models";
+import { READER_ID, readerModel } from "@/lib/ai/reader-mode";
+import { isTextFile, MAX_TEXT_BYTES } from "@/lib/rag/text-document";
 import type { Attachment, ChatMessage } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import {
@@ -63,7 +67,9 @@ function PureMultimodalInput({
   className,
   selectedModelId,
   onModelChange,
+  hasDocuments = false,
 }: {
+  hasDocuments?: boolean;
   chatId: string;
   input: string;
   setInput: Dispatch<SetStateAction<string>>;
@@ -78,24 +84,24 @@ function PureMultimodalInput({
   selectedModelId: string;
   onModelChange?: (modelId: string) => void;
 }) {
+  const reader = selectedModelId === READER_ID;
+  const { data: session } = useSession();
+  const textOnly = reader || session?.user.type === "guest";
+  const { data: choices } = useSWR<ChatModel[]>(
+    "/api/settings/models",
+    fetchModels
+  );
+  const canThink =
+    !reader &&
+    (!Array.isArray(choices) ||
+      choices.find((choice) => choice.id === selectedModelId)
+        ?.supportsThinking !== false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const { width } = useWindowSize();
 
-  const adjustHeight = useCallback(() => {
-    if (textareaRef.current) {
-      textareaRef.current.style.height = "44px";
-    }
-  }, []);
-
-  useEffect(() => {
-    if (textareaRef.current) {
-      adjustHeight();
-    }
-  }, [adjustHeight]);
-
   const hasAutoFocused = useRef(false);
   useEffect(() => {
-    if (!hasAutoFocused.current && width) {
+    if (!hasAutoFocused.current && width && width > 768) {
       const timer = setTimeout(() => {
         textareaRef.current?.focus();
         hasAutoFocused.current = true;
@@ -103,12 +109,6 @@ function PureMultimodalInput({
       return () => clearTimeout(timer);
     }
   }, [width]);
-
-  const resetHeight = useCallback(() => {
-    if (textareaRef.current) {
-      textareaRef.current.style.height = "44px";
-    }
-  }, []);
 
   const [localStorageInput, setLocalStorageInput] = useLocalStorage(
     "input",
@@ -121,11 +121,10 @@ function PureMultimodalInput({
       // Prefer DOM value over localStorage to handle hydration
       const finalValue = domValue || localStorageInput || "";
       setInput((currentInput) => currentInput || finalValue);
-      adjustHeight();
     }
     // Only run once after hydration
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [adjustHeight, localStorageInput, setInput]);
+  }, [localStorageInput, setInput]);
 
   useEffect(() => {
     setLocalStorageInput(input);
@@ -137,6 +136,7 @@ function PureMultimodalInput({
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploadQueue, setUploadQueue] = useState<string[]>([]);
+  const uploading = useRef(false);
   const [pendingDocIds, setPendingDocIds] = useState<string[]>([]);
   const [isDragging, setIsDragging] = useState(false);
   const dragCounter = useRef(0);
@@ -146,44 +146,54 @@ function PureMultimodalInput({
     "fast"
   );
 
-  // Poll status for pending document ingestions
+  // A failed status request must not discard a pending document or hide
+  // another upload that was queued while this request was in flight.
   useEffect(() => {
-    if (pendingDocIds.length === 0) {
+    if (!pendingDocIds.length) {
       return;
     }
-
-    const interval = setInterval(async () => {
-      const results = await Promise.all(
+    const controller = new AbortController();
+    const timer = setTimeout(async () => {
+      const resolved = new Set<string>();
+      await Promise.all(
         pendingDocIds.map(async (id) => {
-          const res = await fetch(`/api/documents/status?resourceId=${id}`);
-          const data = await res.json();
-          return { id, status: data.status as string };
+          try {
+            const response = await fetch(
+              `/api/documents/status?resourceId=${id}`,
+              { signal: controller.signal }
+            );
+            if (!response.ok && response.status !== 404) {
+              return;
+            }
+            const state =
+              response.status === 404
+                ? "cancelled"
+                : (await response.json()).status;
+            if (state === "ready") {
+              resolved.add(id);
+            } else if (state === "failed" || state === "cancelled") {
+              resolved.add(id);
+              toast.error("文档未能处理，请检查文件后重试。");
+              setAttachments((current) =>
+                current.filter((file) => file.resourceId !== id)
+              );
+            }
+          } catch {
+            // Retry transient network errors on the next poll.
+          }
         })
       );
-
-      const stillPending: string[] = [];
-      for (const { id, status } of results) {
-        if (status === "ready") {
-          // nothing — just remove from pending
-        } else if (status === "failed" || status === "cancelled") {
-          toast.error("Document processing failed. Please try again.");
-          setAttachments((curr) => curr.filter((a) => a.resourceId !== id));
-          const deleteResponse = await fetch(`/api/resources/${id}`, {
-            method: "DELETE",
-          }).catch(() => null);
-          if (!deleteResponse?.ok) {
-            toast.error("The failed document could not be cleaned up.");
-          }
-        } else {
-          stillPending.push(id);
-        }
+      if (!controller.signal.aborted) {
+        setPendingDocIds((current) =>
+          current.filter((id) => !resolved.has(id))
+        );
       }
-      setPendingDocIds((current) =>
-        current.filter((id) => stillPending.includes(id))
-      );
     }, 2000);
 
-    return () => clearInterval(interval);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [pendingDocIds, setAttachments]);
 
   const submitForm = useCallback(() => {
@@ -196,7 +206,7 @@ function PureMultimodalInput({
           ...attachments.map((attachment) => ({
             type: "file" as const,
             url: attachment.url,
-            name: attachment.name,
+            filename: attachment.name,
             mediaType: attachment.contentType,
           })),
           {
@@ -207,14 +217,13 @@ function PureMultimodalInput({
       },
       {
         body: {
-          mode: thinkingMode,
+          mode: canThink ? thinkingMode : "fast",
         },
       }
     );
 
     setAttachments([]);
     setLocalStorageInput("");
-    resetHeight();
     setInput("");
 
     if (width && width > 768) {
@@ -229,13 +238,20 @@ function PureMultimodalInput({
     setLocalStorageInput,
     width,
     chatId,
-    resetHeight,
     thinkingMode,
+    canThink,
   ]);
 
   const uploadFile = useCallback(
     async (file: File) => {
       const formData = new FormData();
+      if (textOnly) {
+        if (!isTextFile(file) || file.size > MAX_TEXT_BYTES) {
+          toast.error("当前可上传 64 KB 以内的 TXT 和 Markdown 文件。");
+          return;
+        }
+        formData.append("mode", "reader");
+      }
       formData.append("file", file);
       formData.append("chatId", chatId);
 
@@ -260,89 +276,75 @@ function PureMultimodalInput({
             contentType,
             resourceId,
             collectionId,
+            alreadyAttached: Boolean(data.alreadyAttached),
           };
         }
         const { error } = await response.json();
         toast.error(error);
       } catch (_error) {
-        toast.error("Failed to upload file, please try again!");
+        toast.error("文件上传失败，请重试");
       }
     },
-    [chatId]
+    [chatId, textOnly]
   );
 
-  const handleFileChange = useCallback(
-    async (event: ChangeEvent<HTMLInputElement>) => {
-      const files = Array.from(event.target.files || []);
-
-      setUploadQueue(files.map((file) => file.name));
-
+  // The first document can create the conversation. Upload in order so the
+  // other files see that chat and can reuse a previously indexed document.
+  const uploadFiles = useCallback(
+    async (files: File[]) => {
+      if (!files.length) {
+        return;
+      }
+      if (
+        uploading.current ||
+        status === "streaming" ||
+        status === "submitted"
+      ) {
+        toast.error("请等当前操作结束后再添加文件。");
+        return;
+      }
+      if (files.length + attachments.length > 19) {
+        toast.error("每条消息最多可附加 19 个文件。");
+        return;
+      }
+      uploading.current = true;
       try {
-        const uploadPromises = files.map((file) => uploadFile(file));
-        const uploadedAttachments = await Promise.all(uploadPromises);
-        const successfullyUploadedAttachments = uploadedAttachments.filter(
-          (attachment) => attachment !== undefined
-        );
-
-        setAttachments((currentAttachments) => [
-          ...currentAttachments,
-          ...successfullyUploadedAttachments,
-        ]);
-      } catch (error) {
-        console.error("Error uploading files!", error);
+        for (const file of files) {
+          setUploadQueue([file.name]);
+          const attachment = await uploadFile(file);
+          if (attachment) {
+            setAttachments((current) =>
+              current.some((item) => item.url === attachment.url)
+                ? current
+                : [...current, attachment]
+            );
+          }
+        }
       } finally {
+        uploading.current = false;
         setUploadQueue([]);
       }
     },
-    [setAttachments, uploadFile]
+    [attachments.length, setAttachments, status, uploadFile]
   );
+
+  const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.currentTarget.files || []);
+    event.currentTarget.value = "";
+    uploadFiles(files);
+  };
 
   const handlePaste = useCallback(
-    async (event: ClipboardEvent) => {
-      const items = event.clipboardData?.items;
-      if (!items) {
-        return;
-      }
-
-      const imageItems = Array.from(items).filter((item) =>
-        item.type.startsWith("image/")
+    (event: ClipboardEvent) => {
+      const files = Array.from(event.clipboardData?.files ?? []).filter(
+        (file) => file.type.startsWith("image/")
       );
-
-      if (imageItems.length === 0) {
-        return;
-      }
-
-      // Prevent default paste behavior for images
-      event.preventDefault();
-
-      setUploadQueue((prev) => [...prev, "Pasted image"]);
-
-      try {
-        const uploadPromises = imageItems
-          .map((item) => item.getAsFile())
-          .filter((file): file is File => file !== null)
-          .map((file) => uploadFile(file));
-
-        const uploadedAttachments = await Promise.all(uploadPromises);
-        const successfullyUploadedAttachments = uploadedAttachments.filter(
-          (attachment) =>
-            attachment !== undefined &&
-            attachment.url !== undefined &&
-            attachment.contentType !== undefined
-        );
-
-        setAttachments((curr) => [
-          ...curr,
-          ...(successfullyUploadedAttachments as Attachment[]),
-        ]);
-      } catch (error) {
-        console.error("Error uploading pasted images:", error);
-        toast.error("Failed to upload pasted image(s)");
-      } finally {
-        setUploadQueue([]);
+      if (files.length) {
+        event.preventDefault();
+        uploadFiles(files);
       }
     },
-    [setAttachments, uploadFile]
+    [uploadFiles]
   );
 
   // Add paste event listener to textarea
@@ -379,39 +381,13 @@ function PureMultimodalInput({
     }
   }, []);
 
-  const handleDrop = useCallback(
-    async (e: React.DragEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      setIsDragging(false);
-      dragCounter.current = 0;
-
-      const files = Array.from(e.dataTransfer.files || []);
-      if (files.length === 0) {
-        return;
-      }
-
-      setUploadQueue(files.map((file) => file.name));
-
-      try {
-        const uploadPromises = files.map((file) => uploadFile(file));
-        const uploadedAttachments = await Promise.all(uploadPromises);
-        const successfullyUploadedAttachments = uploadedAttachments.filter(
-          (attachment) => attachment !== undefined
-        );
-
-        setAttachments((currentAttachments) => [
-          ...currentAttachments,
-          ...successfullyUploadedAttachments,
-        ]);
-      } catch (error) {
-        console.error("Error uploading dropped files!", error);
-      } finally {
-        setUploadQueue([]);
-      }
-    },
-    [setAttachments, uploadFile]
-  );
+  const handleDrop = (event: React.DragEvent) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setIsDragging(false);
+    dragCounter.current = 0;
+    uploadFiles(Array.from(event.dataTransfer.files));
+  };
 
   return (
     // biome-ignore lint/a11y/noNoninteractiveElementInteractions: drag-and-drop requires div with event handlers
@@ -426,19 +402,17 @@ function PureMultimodalInput({
       {isDragging && (
         <div className="pointer-events-none absolute inset-0 z-50 flex items-center justify-center rounded-2xl border-2 border-dashed border-primary bg-primary/5">
           <span className="font-medium text-primary text-sm">
-            Drop files here
+            松开以上传文件
           </span>
         </div>
       )}
 
-      {messages.length === 0 &&
-        attachments.length === 0 &&
-        uploadQueue.length === 0 && (
-          <SuggestedActions chatId={chatId} sendMessage={sendMessage} />
-        )}
-
       <input
-        accept="image/jpeg,image/png,image/gif,image/webp,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation,text/plain"
+        accept={
+          textOnly
+            ? ".txt,.md,.markdown,text/plain,text/markdown"
+            : "image/jpeg,image/png,image/gif,image/webp,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.openxmlformats-officedocument.presentationml.presentation,text/plain,.md,.markdown"
+        }
         className="pointer-events-none fixed -top-4 -left-4 size-0.5 opacity-0"
         multiple
         onChange={handleFileChange}
@@ -448,21 +422,29 @@ function PureMultimodalInput({
       />
 
       <PromptInput
-        className="rounded-2xl border border-border bg-card p-3 shadow-sm transition-all duration-200 focus-within:border-muted-foreground/30 hover:border-muted-foreground/30"
+        className="rounded-[20px] border border-border bg-popover p-2.5 shadow-[0_3px_12px_#231b0e08,0_1px_3px_#231b0e06] transition-[border-color,box-shadow] duration-200 focus-within:border-teal-800/45 focus-within:shadow-[0_4px_18px_#164c4110] sm:p-3 dark:focus-within:border-teal-400/60"
         onSubmit={(event) => {
           event.preventDefault();
 
-          if (!input.trim() && attachments.length === 0) {
+          if (
+            reader &&
+            attachments.some((file) => file.contentType !== "text/plain")
+          ) {
+            toast.error("请切换到已连接的模型后发送此类附件。");
+            return;
+          }
+
+          if (!input.trim()) {
             return;
           }
 
           if (uploadQueue.length > 0 || pendingDocIds.length > 0) {
-            toast.error("Please wait for file uploads to complete");
+            toast.error("文件还在处理，请稍等");
             return;
           }
 
-          if (status !== "ready") {
-            toast.error("Please wait for the model to finish its response!");
+          if (status === "streaming" || status === "submitted") {
+            toast.error("请等待本次回复结束");
             return;
           }
 
@@ -482,7 +464,7 @@ function PureMultimodalInput({
                   setAttachments((currentAttachments) =>
                     currentAttachments.filter((a) => a.url !== attachment.url)
                   );
-                  if (attachment.resourceId) {
+                  if (attachment.resourceId && !attachment.alreadyAttached) {
                     setPendingDocIds((current) =>
                       current.filter((id) => id !== attachment.resourceId)
                     );
@@ -498,9 +480,7 @@ function PureMultimodalInput({
                         }
                       })
                       .catch(() => {
-                        toast.error(
-                          "The attachment was removed, but its stored file could not be deleted."
-                        );
+                        toast.error("移除失败，请在对话资料中重试。");
                       });
                   }
                   if (fileInputRef.current) {
@@ -525,13 +505,15 @@ function PureMultimodalInput({
         )}
         <div className="flex flex-row items-start gap-1 sm:gap-2">
           <PromptInputTextarea
-            className="grow resize-none border-0! border-none! bg-transparent p-2 text-base outline-none ring-0 [-ms-overflow-style:none] [scrollbar-width:none] placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-0 focus-visible:ring-offset-0 [&::-webkit-scrollbar]:hidden"
+            aria-label={reader ? "查询资料" : "发送消息"}
+            className="min-h-16 grow resize-none border-0! border-none! bg-transparent p-2 text-base outline-none ring-0 [-ms-overflow-style:none] [scrollbar-width:none] placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-0 focus-visible:ring-offset-0 [&::-webkit-scrollbar]:hidden"
             data-testid="multimodal-input"
-            disableAutoResize={true}
             maxHeight={200}
-            minHeight={44}
+            maxLength={2000}
             onChange={handleInput}
-            placeholder="Send a message..."
+            placeholder={
+              reader ? "输入关键词或问题…" : "输入消息，Shift + Enter 换行…"
+            }
             ref={textareaRef}
             rows={1}
             value={input}
@@ -540,13 +522,21 @@ function PureMultimodalInput({
         <PromptInputToolbar className="border-top-0! border-t-0! p-0 shadow-none dark:border-0 dark:border-transparent!">
           <PromptInputTools className="gap-0 sm:gap-0.5">
             <AttachmentsButton fileInputRef={fileInputRef} status={status} />
-            <ThinkingModeToggle
-              onChange={setThinkingMode}
-              value={thinkingMode}
-            />
+            {reader ? (
+              <span className="ml-2 hidden text-muted-foreground text-xs sm:inline">
+                TXT / Markdown · 64 KB
+              </span>
+            ) : (
+              canThink && (
+                <ThinkingModeToggle
+                  onChange={setThinkingMode}
+                  value={thinkingMode}
+                />
+              )
+            )}
           </PromptInputTools>
 
-          <div className="flex items-center gap-0.5">
+          <div className="flex min-w-0 items-center gap-1">
             <ModelSelectorCompact
               onModelChange={onModelChange}
               selectedModelId={selectedModelId}
@@ -555,7 +545,8 @@ function PureMultimodalInput({
               <StopButton setMessages={setMessages} stop={stop} />
             ) : (
               <PromptInputSubmit
-                className="size-8 rounded-full bg-primary text-primary-foreground transition-colors duration-200 hover:bg-primary/90 disabled:bg-muted disabled:text-muted-foreground"
+                aria-label="发送"
+                className="size-11 shrink-0 rounded-full bg-teal-800 text-white transition-colors duration-200 hover:bg-teal-900 disabled:bg-muted disabled:text-muted-foreground disabled:opacity-100 dark:bg-teal-200 dark:text-teal-950"
                 data-testid="send-button"
                 disabled={
                   !input.trim() ||
@@ -570,6 +561,16 @@ function PureMultimodalInput({
           </div>
         </PromptInputToolbar>
       </PromptInput>
+      {messages.length === 0 &&
+        !hasDocuments &&
+        attachments.length === 0 &&
+        uploadQueue.length === 0 && (
+          <SuggestedActions
+            chatId={chatId}
+            reader={reader}
+            sendMessage={sendMessage}
+          />
+        )}
     </div>
   );
 }
@@ -577,7 +578,12 @@ function PureMultimodalInput({
 export const MultimodalInput = memo(
   PureMultimodalInput,
   (prevProps, nextProps) => {
-    if (prevProps.input !== nextProps.input) {
+    if (
+      prevProps.input !== nextProps.input ||
+      prevProps.messages.length !== nextProps.messages.length ||
+      prevProps.hasDocuments !== nextProps.hasDocuments ||
+      prevProps.chatId !== nextProps.chatId
+    ) {
       return false;
     }
     if (prevProps.status !== nextProps.status) {
@@ -603,21 +609,32 @@ function PureAttachmentsButton({
 }) {
   return (
     <Button
-      className="aspect-square h-8 rounded-lg p-1 transition-colors hover:bg-accent"
+      aria-label="上传资料"
+      className="h-11 gap-1.5 rounded-lg px-2 text-sm transition-colors hover:bg-accent"
       data-testid="attachments-button"
-      disabled={status !== "ready"}
+      disabled={status === "streaming" || status === "submitted"}
       onClick={(event) => {
         event.preventDefault();
         fileInputRef.current?.click();
       }}
+      type="button"
       variant="ghost"
     >
-      <PaperclipIcon size={14} style={{ width: 14, height: 14 }} />
+      <PaperclipIcon size={16} style={{ width: 16, height: 16 }} />
+      <span className="hidden min-[410px]:inline">上传资料</span>
     </Button>
   );
 }
 
 const AttachmentsButton = memo(PureAttachmentsButton);
+
+async function fetchModels(url: string) {
+  const response = await fetch(url);
+  if (!response.ok) {
+    throw new Error("Could not fetch models");
+  }
+  return response.json();
+}
 
 function PureModelSelectorCompact({
   selectedModelId,
@@ -630,10 +647,10 @@ function PureModelSelectorCompact({
 
   const { data: models } = useSWR<ChatModel[]>(
     "/api/settings/models",
-    (url: string) => fetch(url).then((r) => r.json())
+    fetchModels
   );
 
-  const allModels = models ?? [];
+  const allModels = Array.isArray(models) ? models : [readerModel];
   const byProvider = allModels.reduce(
     (acc, model) => {
       const key = model.provider;
@@ -643,7 +660,7 @@ function PureModelSelectorCompact({
       acc[key].push(model);
       return acc;
     },
-    {} as Record<string, ChatModel[]>
+    Object.create(null) as Record<string, ChatModel[]>
   );
 
   const selectedModel = allModels.find((m) => m.id === selectedModelId);
@@ -651,14 +668,15 @@ function PureModelSelectorCompact({
   if (allModels.length === 0) {
     return (
       <Button
-        className="h-8 px-2 text-muted-foreground"
+        className="h-11 px-2 text-muted-foreground"
         data-testid="model-selector-trigger"
         onClick={() => {
           window.location.href = "/settings/providers";
         }}
+        type="button"
         variant="ghost"
       >
-        <ModelSelectorName>Configure a provider...</ModelSelectorName>
+        <ModelSelectorName>连接模型</ModelSelectorName>
       </Button>
     );
   }
@@ -667,23 +685,26 @@ function PureModelSelectorCompact({
     <ModelSelector onOpenChange={setOpen} open={open}>
       <ModelSelectorTrigger asChild>
         <Button
-          className="h-8 w-[120px] justify-center px-2"
+          className="h-11 min-w-0 max-w-[36vw] gap-1 px-2 text-muted-foreground sm:max-w-52"
           data-testid="model-selector-trigger"
+          type="button"
           variant="ghost"
         >
           <ModelSelectorName className="truncate text-center">
-            {selectedModel?.name ?? "Select model"}
+            {selectedModel?.name ?? "选择模型"}
           </ModelSelectorName>
+          <ChevronDownIcon className="size-3.5" />
         </Button>
       </ModelSelectorTrigger>
       <ModelSelectorContent>
-        <ModelSelectorInput placeholder="Search models..." />
+        <ModelSelectorInput placeholder="搜索模型" />
         <ModelSelectorList>
           {Object.entries(byProvider).map(([providerKey, providerModels]) => (
             <ModelSelectorGroup heading={providerKey} key={providerKey}>
               {providerModels.map((model) => (
                 <ModelSelectorItem
                   key={model.id}
+                  keywords={[model.name, providerKey]}
                   onSelect={() => {
                     onModelChange?.(model.id);
                     setCookie("chat-model", model.id);
@@ -700,6 +721,14 @@ function PureModelSelectorCompact({
             </ModelSelectorGroup>
           ))}
         </ModelSelectorList>
+        <Link
+          className="flex min-h-12 items-center gap-2 border-t px-4 text-muted-foreground text-sm hover:bg-muted"
+          href="/settings/providers"
+          onClick={() => setOpen(false)}
+        >
+          <SlidersHorizontal className="size-4" />
+          连接自己的模型
+        </Link>
       </ModelSelectorContent>
     </ModelSelector>
   );
@@ -716,7 +745,8 @@ function PureStopButton({
 }) {
   return (
     <Button
-      className="size-7 rounded-full bg-foreground p-1 text-background transition-colors duration-200 hover:bg-foreground/90 disabled:bg-muted disabled:text-muted-foreground"
+      aria-label="停止生成"
+      className="size-11 rounded-full bg-foreground p-1 text-background transition-colors duration-200 hover:bg-foreground/90 disabled:bg-muted disabled:text-muted-foreground"
       data-testid="stop-button"
       onClick={(event) => {
         event.preventDefault();

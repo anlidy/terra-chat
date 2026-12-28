@@ -16,6 +16,26 @@ import {
 } from "@/components/icons";
 import { generateUUID } from "@/lib/utils";
 
+const pyodideURL = "https://cdn.jsdelivr.net/pyodide/v0.23.4/full/";
+let pythonRuntime: Promise<void> | undefined;
+
+function loadPythonRuntime() {
+  if (!pythonRuntime) {
+    pythonRuntime = new Promise<void>((resolve, reject) => {
+      const script = document.createElement("script");
+      script.src = `${pyodideURL}pyodide.js`;
+      script.onload = () => resolve();
+      script.onerror = () => {
+        pythonRuntime = undefined;
+        script.remove();
+        reject(new Error("Unable to load the Python runtime."));
+      };
+      document.head.appendChild(script);
+    });
+  }
+  return pythonRuntime;
+}
+
 const CodeEditor = dynamic(
   () => import("@/components/code-editor").then((module) => module.CodeEditor),
   { loading: () => <div className="h-80 animate-pulse bg-muted" /> }
@@ -134,9 +154,10 @@ export const codeArtifact = new Artifact<"code", Metadata>({
         }));
 
         try {
-          // @ts-expect-error - loadPyodide is not defined
+          await loadPythonRuntime();
+          // @ts-expect-error - loadPyodide is defined by the script above
           const currentPyodideInstance = await globalThis.loadPyodide({
-            indexURL: "https://cdn.jsdelivr.net/pyodide/v0.23.4/full/",
+            indexURL: pyodideURL,
           });
 
           currentPyodideInstance.setStdout({

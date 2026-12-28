@@ -4,8 +4,9 @@ import dynamic from "next/dynamic";
 import Image from "next/image";
 import { useState } from "react";
 import type { Vote } from "@/lib/db/schema";
+import { type DocumentSource, messageSources } from "@/lib/rag/citations";
 import type { ChatMessage } from "@/lib/types";
-import { cn, preserveNewlines, sanitizeText } from "@/lib/utils";
+import { cn, sanitizeText } from "@/lib/utils";
 import { DocumentToolResult } from "./document";
 import { MessageContent } from "./elements/message";
 import {
@@ -18,6 +19,7 @@ import {
 import { ImageLightbox } from "./image-lightbox";
 import { MessageActions } from "./message-actions";
 import { MessageEditor } from "./message-editor";
+import { MessageSources, ReaderText } from "./message-sources";
 import { PreviewAttachment } from "./preview-attachment";
 import { Weather } from "./weather";
 
@@ -55,6 +57,14 @@ const PurePreviewMessage = ({
   const [mode, setMode] = useState<"view" | "edit">("view");
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
 
+  const [selectedSource, setSelectedSource] = useState<DocumentSource | null>(
+    null
+  );
+  const sources =
+    message.role === "assistant" && !isReadonly
+      ? messageSources(message.parts)
+      : [];
+  const isReader = message.parts.some((part) => part.type === "data-reader");
   const attachmentsFromMessage = message.parts.filter(
     (part) => part.type === "file"
   );
@@ -72,7 +82,7 @@ const PurePreviewMessage = ({
         })}
       >
         <div
-          className={cn("flex flex-col", {
+          className={cn("flex min-w-0 flex-col", {
             "gap-2 md:gap-4": message.parts?.some(
               (p) => p.type === "text" && p.text?.trim()
             ),
@@ -130,23 +140,28 @@ const PurePreviewMessage = ({
                   <div key={key}>
                     <MessageContent
                       className={cn({
-                        "wrap-break-word w-fit rounded-lg px-3 py-2 text-right text-foreground":
+                        "w-fit whitespace-pre-wrap rounded-2xl bg-muted px-4 py-2.5 text-left text-foreground leading-6 [overflow-wrap:anywhere]":
                           message.role === "user",
                         "bg-transparent px-0 py-0 text-left":
                           message.role === "assistant",
                       })}
                       data-testid="message-content"
-                      style={
-                        message.role === "user"
-                          ? { backgroundColor: "#EFEEEB" }
-                          : undefined
-                      }
                     >
-                      <Response>
-                        {message.role === "user"
-                          ? preserveNewlines(sanitizeText(part.text))
-                          : sanitizeText(part.text)}
-                      </Response>
+                      {message.role === "user" ? (
+                        part.text
+                      ) : isReader ? (
+                        <ReaderText
+                          onOpen={setSelectedSource}
+                          sources={sources}
+                          text={part.text}
+                        />
+                      ) : (
+                        <Response
+                          citations={{ sources, onOpen: setSelectedSource }}
+                        >
+                          {sanitizeText(part.text)}
+                        </Response>
+                      )}
                     </MessageContent>
                   </div>
                 );
@@ -202,7 +217,7 @@ const PurePreviewMessage = ({
                       />
                       <ToolContent>
                         <div className="px-4 py-3 text-muted-foreground text-sm">
-                          Weather lookup was denied.
+                          已取消天气查询。
                         </div>
                       </ToolContent>
                     </Tool>
@@ -245,7 +260,7 @@ const PurePreviewMessage = ({
                             }}
                             type="button"
                           >
-                            Deny
+                            拒绝
                           </button>
                           <button
                             className="rounded-md bg-primary px-3 py-1.5 text-primary-foreground text-sm transition-colors hover:bg-primary/90"
@@ -257,7 +272,7 @@ const PurePreviewMessage = ({
                             }}
                             type="button"
                           >
-                            Allow
+                            允许
                           </button>
                         </div>
                       )}
@@ -276,7 +291,7 @@ const PurePreviewMessage = ({
                     className="rounded-lg border border-red-200 bg-red-50 p-4 text-red-500 dark:bg-red-950/50"
                     key={toolCallId}
                   >
-                    Error creating document: {String(part.output.error)}
+                    创建文档失败， {String(part.output.error)}
                   </div>
                 );
               }
@@ -299,7 +314,7 @@ const PurePreviewMessage = ({
                     className="rounded-lg border border-red-200 bg-red-50 p-4 text-red-500 dark:bg-red-950/50"
                     key={toolCallId}
                   >
-                    Error updating document: {String(part.output.error)}
+                    更新文档失败， {String(part.output.error)}
                   </div>
                 );
               }
@@ -402,6 +417,16 @@ const PurePreviewMessage = ({
             return null;
           })}
 
+          {sources.length > 0 && (
+            <MessageSources
+              chatId={chatId}
+              onClose={() => setSelectedSource(null)}
+              onOpen={setSelectedSource}
+              selected={selectedSource}
+              sources={sources}
+            />
+          )}
+
           {!isReadonly && (
             <MessageActions
               chatId={chatId}
@@ -438,7 +463,7 @@ export const ThinkingMessage = () => {
       <div className="flex items-start justify-start gap-3">
         <div className="flex w-full flex-col gap-2 md:gap-4">
           <div className="flex items-center gap-1 p-0 text-muted-foreground text-sm">
-            <span className="animate-pulse">Thinking</span>
+            <span className="animate-pulse">正在处理</span>
             <span className="inline-flex">
               <span className="animate-bounce [animation-delay:0ms]">.</span>
               <span className="animate-bounce [animation-delay:150ms]">.</span>

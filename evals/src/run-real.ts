@@ -620,7 +620,7 @@ export async function runRealEvaluation(
       return;
     }
 
-    let errorCount = 0;
+    let incompleteCount = 0;
     let retrievalIndex = 0;
     for (const plan of datasetPlans) {
       const documentIds = plan.corpusFiles.map((file) => {
@@ -653,15 +653,15 @@ export async function runRealEvaluation(
           minRerankScore: config.minRerankScore,
           evidencePageOffset: DATASET_DEFINITIONS[plan.key].evidencePageOffset,
         });
-        errorCount += report.summary.errorCount;
+        incompleteCount += report.summary.incompleteCount;
         console.log(
-          `[eval:rag] Finished retrieval ${retrievalIndex}/${retrievalRunCount}: ${runName} in ${Date.now() - retrievalStartedAt}ms (caseErrors=${report.summary.errorCount})`
+          `[eval:rag] Finished retrieval ${retrievalIndex}/${retrievalRunCount}: ${runName} in ${Date.now() - retrievalStartedAt}ms (incompleteCases=${report.summary.incompleteCount})`
         );
       }
     }
-    if (errorCount > 0) {
+    if (incompleteCount > 0) {
       throw new Error(
-        `Real RAG evaluation completed with ${errorCount} retrieval case errors`
+        `Real RAG evaluation completed with ${incompleteCount} failed or degraded cases`
       );
     }
     if (config.answerModel !== undefined) {

@@ -36,12 +36,15 @@ export function PureMessageActions({
 
   const handleCopy = async () => {
     if (!textFromParts) {
-      toast.error("There's no text to copy!");
+      toast.error("这条消息没有可复制的文字");
       return;
     }
 
-    await copyToClipboard(textFromParts);
-    toast.success("Copied to clipboard!");
+    if (await copyToClipboard(textFromParts)) {
+      toast.success("已复制");
+    } else {
+      toast.error("复制失败，请手动选择文字");
+    }
   };
 
   // User messages get edit (on hover) and copy actions
@@ -54,12 +57,12 @@ export function PureMessageActions({
               className="absolute top-0 -left-10 opacity-0 transition-opacity focus-visible:opacity-100 group-hover/message:opacity-100"
               data-testid="message-edit-button"
               onClick={() => setMode("edit")}
-              tooltip="Edit"
+              tooltip="编辑"
             >
               <PencilEditIcon />
             </Action>
           )}
-          <Action onClick={handleCopy} tooltip="Copy">
+          <Action onClick={handleCopy} tooltip="复制">
             <CopyIcon />
           </Action>
         </div>
@@ -69,7 +72,7 @@ export function PureMessageActions({
 
   return (
     <Actions className="-ml-0.5">
-      <Action onClick={handleCopy} tooltip="Copy">
+      <Action onClick={handleCopy} tooltip="复制">
         <CopyIcon />
       </Action>
 
@@ -87,7 +90,7 @@ export function PureMessageActions({
           });
 
           toast.promise(upvote, {
-            loading: "Upvoting Response...",
+            loading: "正在提交…",
             success: () => {
               mutate<Vote[]>(
                 `/api/vote?chatId=${chatId}`,
@@ -112,12 +115,12 @@ export function PureMessageActions({
                 { revalidate: false }
               );
 
-              return "Upvoted Response!";
+              return "已记录反馈";
             },
-            error: "Failed to upvote response.",
+            error: "提交失败，请重试。",
           });
         }}
-        tooltip="Upvote Response"
+        tooltip="有帮助"
       >
         <ThumbUpIcon />
       </Action>
@@ -136,7 +139,7 @@ export function PureMessageActions({
           });
 
           toast.promise(downvote, {
-            loading: "Downvoting Response...",
+            loading: "正在提交…",
             success: () => {
               mutate<Vote[]>(
                 `/api/vote?chatId=${chatId}`,
@@ -161,12 +164,12 @@ export function PureMessageActions({
                 { revalidate: false }
               );
 
-              return "Downvoted Response!";
+              return "已记录反馈";
             },
-            error: "Failed to downvote response.",
+            error: "提交失败，请重试。",
           });
         }}
-        tooltip="Downvote Response"
+        tooltip="没帮助"
       >
         <ThumbDownIcon />
       </Action>

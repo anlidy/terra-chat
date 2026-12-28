@@ -1,5 +1,7 @@
 # RAG 检索评测
 
+> **状态** Active · **范围** 检索、排序和答案评测 · **最后核验** 2026-12-28
+
 `evals/` 提供无需外部服务的 smoke 验证、针对真实聊天文档语料的可重复检索基准，
 以及显式启用的端到端答案评测。检索指标始终使用确定性 gold evidence；LLM judge
 只用于可选的答案 faithfulness、correctness 和 completeness，不作为检索主指标。
@@ -15,6 +17,22 @@ pnpm eval:rag:smoke
 
 smoke 报告固定写入 `evals/results/smoke-latest.json` 和
 `evals/results/smoke-latest.md`。生成的报告被 Git 忽略。
+
+## 可选的本地 PostgreSQL 集成测试
+
+准备一个已启用 pgvector 的本机测试库。测试在独立进程中使用临时表和合成向量，不需要应用表、
+迁移或模型密钥。测试库名称须与连接串中的库名完全一致，只允许 `127.0.0.1`，不接受 URL
+查询参数。未设置 `RAG_TEST_POSTGRES_URL` 时直接跳过，不会使用应用的 `POSTGRES_URL`。
+
+```bash
+RAG_TEST_DB=terra_test \
+RAG_TEST_POSTGRES_URL=postgres://127.0.0.1:5432/terra_test \
+node --import tsx --conditions=react-server evals/integration/retrieval-postgres.test.ts
+```
+
+测试覆盖项目和会话同时引用一份文档、权限过滤、无向量文本、单路和双路 SQL 故障。
+取消测试从第二个连接确认慢查询已开始，再分别验证主动取消和 8 秒超时，最后用原连接复查检索。
+断开连接时 PostgreSQL 自动清除临时数据。此测试不随 `pnpm test:unit` 执行。
 
 ## 分层真实评测
 
@@ -209,8 +227,9 @@ evidence 文本匹配（`evals/src/evidence-match.ts`，报告里记为 `fuzzy-v
 - `Latency P50/P95`：每个 case 的检索耗时（`--repeat` 次的中位数）的 nearest-rank 百分位。
   case 少于 20 个时 P95 就是最慢的那一个，报告会给出提示。
 - `Latency by Stage`：embedding、向量、全文、rerank 各阶段的 P50/P95，用来定位慢在哪一步。
-- `Lexical branch empty / errors`：全文检索一路没有返回结果或报错的比例/次数。这一路
-  长期为空时，hybrid 实际上只是向量检索。
+- `Lexical branch empty` 记录首次计时检索中全文分支成功执行但返回空结果的比例。
+- `Vector branch errors`、`Lexical branch errors`、`Reranker errors` 分别按题统计向量分支、
+  全文分支和远端重排失败次数。向量分支包含查询向量化错误。
 - `Rerank Threshold Sweep`：远端 rerank、未开阈值的运行里，用每题 top-k 的 rerank 分数
   回放不同阈值下的证据命中率和误检率，用来挑选 `RAG_MIN_RERANK_SCORE`。
 
@@ -235,6 +254,30 @@ judge 分别评分 faithfulness、与 `expectedAnswer` 的 correctness 和 compl
 `pricingUsdPerMillionTokens` 与 `estimatedCostUsd` 为 `null`，不会套用错误价格。文件固定写入
 `<dataset>-answer-latest.json`，同一数据集再次运行时覆盖上一份。
 
+## 离线回放重排阈值
+
+先用同一代码版本、相同检索配置和判定规则，生成未设置 `RAG_MIN_RERANK_SCORE` 的远程重排报告。再在仓库根目录执行下面的命令。回放只读本地 JSON 文件，无需访问模型。
+
+```bash
+pnpm eval:rag:replay \
+  evals/results/financebench-quick-hybrid-rerank-latest.json \
+  evals/results/rgb-zh-quick-hybrid-rerank-latest.json \
+  evals/results/project-scenarios-hybrid-rerank-latest.json
+```
+
+脚本拒绝重复数据集、配置不一致、检索降级、缺少分数或已经过滤过的报告。各数据集先逐题合并，再分别计算可答题命中和无答案题误检，避免直接平均不同规模的命中率。
+
+**历史示例**　2026-10-07 的 FinanceBench 5 题、RGB 中文 5 题、项目场景 10 题，Top 5，使用 Qwen3 远程重排。下表按保存的相关性标记回放，原始问题和文档片段留在本地。旧报告来自当时的未提交工作树，新版本重新取数可能不同。
+
+| 最低分 | 保留片段 | 其中相关 | 至少一次命中的可答题 | 仍有返回的无答案题 |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 100 | 22 | 14/17 | 3/3 |
+| 0.4 | 53 | 21 | 14/17 | 2/3 |
+| 0.5 | 39 | 21 | 14/17 | 0/3 |
+| 0.6 | 26 | 19 | 13/17 | 0/3 |
+
+0.5 过滤了 61 段，其中 1 段相关。0.6 又漏掉了 1 道题。样本中只有 3 道无答案题，应用保持默认不设阈值。保留片段数不能直接换算为 token 费用、回答准确率或线上耗时。
+
 ## 策略对比
 
 对同一个 `EVAL_CHAT_ID` 和 cases 文件分别运行：
@@ -251,9 +294,16 @@ runner 使用 dataset/profile、strategy 和 rerank 模式生成固定的 `*-lat
 `rerankers` 记录实际执行结果，包括远端失败后的回退，而不是根据
 环境变量推测。不要把 quick 或 smoke 分数与 full 基线混为一组。
 
-lexical 分支报错时 hybrid 仍可由 vector 分支完成 case，因此报告的 `Errors` 可能仍为 0；
-报告会统计 `Lexical branch errors` 并给出警告。出现时不能把报告视为有效的 hybrid
-基线，应先修复查询或数据库问题，再用相同 chat、profile 和策略重跑。
+## 区分空结果和降级
+
+混合检索的任一分支失败后，另一分支仍可能命中证据。远端重排失败时，本地排序也可能返回结果。
+此时 `Errors` 可以是 0，但 `Failed or degraded cases` 会把这道题计入一次。
+同一题重复执行时，质量指标和候选数使用第一次的结果，各阶段耗时取中位数，任意一次计时检索的
+故障都会保留在诊断中。预热查询不参与统计。
+
+`summary.incompleteCount` 大于 0 时，报告仍保留各题和阶段数据供排查，跳过重排阈值扫描。
+单组评测和多策略评测写完报告后以非零状态退出。回归对比拒绝使用这类报告。
+若答案评测重新检索时出现降级，则在请求回答模型和裁判模型前停止。
 
 ## 回归对比
 

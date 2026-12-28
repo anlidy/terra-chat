@@ -4,7 +4,10 @@ import type {
   RetrievedChunk,
 } from "./types";
 
+export { RetrievalUnavailableError } from "./types";
+
 export type DocumentRetrievalInput = {
+  signal?: AbortSignal;
   chatId?: string;
   scope?: {
     principalId: string;
@@ -26,7 +29,8 @@ type SearchInput = DocumentRetrievalInput & {
 };
 
 type RetrieverDependencies = {
-  embed: (query: string) => Promise<number[]>;
+  /** Adapters that require a precomputed vector can still request one. */
+  embed?: (query: string, signal?: AbortSignal) => Promise<number[]>;
   search: (input: SearchInput) => Promise<RetrievedChunk[]>;
 };
 
@@ -37,6 +41,7 @@ export function createDocumentRetriever({
   input: DocumentRetrievalInput
 ) => Promise<RetrievedChunk[]> {
   return async (input) => {
+    input.signal?.throwIfAborted();
     const query = input.query.trim();
     if (query.length === 0) {
       throw new Error("Retrieval query must not be empty");
@@ -44,9 +49,10 @@ export function createDocumentRetriever({
 
     const strategy = input.strategy ?? "hybrid";
     let embedding: number[] | undefined;
-    if (strategy !== "lexical") {
+    if (embed && strategy !== "lexical") {
       const startedAt = performance.now();
-      embedding = await embed(query);
+      embedding = await embed(query, input.signal);
+      input.signal?.throwIfAborted();
       if (input.diagnostics) {
         input.diagnostics.embedMs = performance.now() - startedAt;
       }
@@ -58,22 +64,23 @@ export function createDocumentRetriever({
 export async function retrieveDocumentChunks(
   input: DocumentRetrievalInput
 ): Promise<RetrievedChunk[]> {
+  input.signal?.throwIfAborted();
   let scope = input.scope;
   if (!scope && input.chatId) {
     const { getRetrievalScopeForChat } = await import("@/lib/db/queries");
     scope =
       (await getRetrievalScopeForChat({ chatId: input.chatId })) ?? undefined;
   }
-  if (!scope || scope.collectionIds.length === 0) {
+  input.signal?.throwIfAborted();
+  if (
+    !scope?.principalId ||
+    scope.collectionIds.length === 0 ||
+    input.documentIds?.length === 0
+  ) {
     return [];
   }
 
-  const [{ embedText }, { hybridSearch }] = await Promise.all([
-    import("./embed"),
-    import("./hybrid-search"),
-  ]);
-  return createDocumentRetriever({
-    embed: embedText,
-    search: hybridSearch,
-  })({ ...input, scope });
+  // Let the vector branch embed the query while full-text search is running.
+  const { hybridSearch } = await import("./hybrid-search");
+  return createDocumentRetriever({ search: hybridSearch })({ ...input, scope });
 }

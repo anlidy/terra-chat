@@ -4,14 +4,22 @@
 >
 > **范围**：`lib/rag/` 的检索、融合与重排序
 >
-> **最后核验**：2026-10-07
+> **最后核验**：2026-12-28
+
+## 资料直查和模型问答
+
+- `terra/reader` 直接返回原文。没有关联资料时，只在内置示例中匹配。有关联资料时，只在当前用户、对话及所属项目中检索已启用、已就绪的内容。先取最多 16 个全文候选，再依据查询词与相邻词组的重合程度排序。无命中时给出提示，不发起外部模型请求。
+- UTF-8 TXT 和 Markdown 的轻量路径将原文分片、分词结果、关联关系和状态在同一事务中写入 PostgreSQL。下载按分片编号拼回原文。相同用户、内容哈希和流水线版本可复用已就绪资源，纯文本与向量索引的版本不同。
+- 接入模型后，主动检索和工具检索按配置选择策略。配置 `ZHIPU_API_KEY` 可走混合检索，未配置时使用全文检索。模型服务收到检索到的上下文。
+- 每轮回答共用引用表。主动检索和工具返回的相同片段共用编号，界面只链接本轮登记过的 `[S1]` 等标记，跳过代码片段。消息保存定位信息。点击引用时，`/api/chats/[id]/sources/[chunkId]` 重新校验资源范围。移除最后一个有效关联后旧引用不再提供原文，历史消息中已写出的文字仍然可见。
+- 私有资料的访问权限与分享的对话正文分开检查。公开阅读不附带私有文件和引用元数据。
 
 ## 检索流水线
 
 应用中的主动检索和 `retrieveDocuments` 工具共用同一个入口：
 
 ```text
-pgvector 稠密向量检索 + PostgreSQL lexical 全文检索
+(查询向量化 → pgvector 稠密向量检索) 与 PostgreSQL 全文检索并行
 → Reciprocal Rank Fusion（RRF）
 → 可选阿里云百炼 qwen3-rerank（未配置或调用失败时使用确定性启发式回退）
 → 可选相关度阈值（RAG_MIN_RERANK_SCORE，仅作用于远端 rerank 分数）
@@ -30,13 +38,10 @@ PostgreSQL 分支使用 `to_tsvector('simple', ...)`、`to_tsquery` 和
   几乎不可能所有词都出现在同一个 chunk 里，AND 会让这一路几乎总是返回空；
   `ts_rank_cd` 仍会把命中词更多的 chunk 排在前面。
 
-lexical 查询失败时 hybrid 只用向量一路继续，并在诊断信息里记录 `lexicalError`，
-评测报告会把它标为无效的 hybrid 基线。
-
 ## 代码边界
 
-- `lib/rag/retrieve.ts`：应用级统一入口，负责查询校验和生成一次 embedding。
-- `lib/rag/hybrid-search.ts`：按 `vector`、`lexical` 或 `hybrid` 策略调度检索。
+- `lib/rag/retrieve.ts` 校验检索范围和查询文本，为评测保留 `chatId` 兼容入口。
+- `lib/rag/hybrid-search.ts` 负责并发调度、按需向量化、故障处理和结果排序。
 - `lib/rag/fusion.ts`：纯 RRF；按数据库 `chunkId` 去重。
 - `lib/rag/rerank.ts`：保留检索元数据并增加 `rerankScore`。
 - `lib/rag/config.ts`：集中声明当前 pipeline、embedding model 和维度版本信息。
@@ -77,11 +82,27 @@ chat collection；项目会话同时包含 chat collection 和 project collectio
 校验 `principalId`，不能仅凭 collection ID 跨用户读取资料。`chatId` 输入只保留给内部
 评测兼容路径，新路由和 AI tools 必须显式传入 owner-checked scope。
 
-策略语义：
+两条 SQL 都检查文档归属、就绪状态和启用的集合关联。同一份文档同时挂在项目和当前会话时，
+用 `EXISTS` 判断可见性，这样每个片段只占一个候选位。省略 `documentIds` 会检索可见范围内的
+文档，显式传入空列表则不检索。没有向量的片段仍可参与全文检索。
 
-- `vector`：仅 pgvector；会生成 query embedding。
-- `lexical`：仅 PostgreSQL 全文检索；不会生成 embedding。
-- `hybrid`：两路并行召回后使用 RRF。
+## 并发检索与故障处理
+
+- `hybrid` 同时启动全文检索和查询向量化。向量生成后立即查询 pgvector，两路都结束后再做 RRF。
+- `vector` 只走向量分支。没有配置 `ZHIPU_API_KEY` 时，向量化在发送请求前失败。
+- `lexical` 只走全文检索，不调用向量化服务。
+- 混合检索中任一路失败时，继续使用另一路的候选。两路都失败，或指定的唯一分支失败时，
+  抛出 `RetrievalUnavailableError`。正常查无匹配返回空数组。
+
+传入空对象 `diagnostics` 可读取各阶段耗时和候选数。成功但没有结果的分支计数为 0。
+失败分支没有计数，`vectorError` 或 `lexicalError` 记录阶段和错误类型，例如
+`embedding_timeout`、`embedding_unconfigured`、`vector_failed`。远端重排失败后使用
+本地排序时会记录 `rerankError`。这些字段不包含查询文本、SQL 参数或远端响应正文。
+
+调用方可以传入 `signal` 取消检索。查询向量化的请求和重试共用 8 秒，远端重排最多等待 6 秒。
+每条检索 SQL 在 8 秒后或外部取消时通过 postgres.js 发送取消请求，并等待驱动返回，
+实际结束时间受服务器响应影响。外部取消会传回调用方，不会触发另一种检索或排序策略。
+批量入库的向量化仍沿用原有的单次请求超时。
 
 ## 排序与回退
 
@@ -94,11 +115,11 @@ RRF 使用 `Σ 1 / (k + rank)`，默认 `k = 60`。一路没有结果时，另�
 
 ## 相关度阈值（拒答）
 
-只取 Top-N 时，知识库里没有答案的问题也一定会拿到 5 个“最相近”的 chunk。设置
+仅按 Top-N 截取候选时，即使没有答案也可能返回低相关度片段。设置
 `RAG_MIN_RERANK_SCORE`（0–1）后，远端 rerank 分数低于阈值的 chunk 会被丢弃，
 全部被丢弃时 `retrieveDocuments` 会明确告诉模型“文档里没有相关内容”。
 
-- 只有远端 qwen3-rerank 的分数是 0–1 的校准分数；启发式回退和 identity 直通的分数
+- 阈值只用于远端 qwen3-rerank 的 0–1 分数；启发式回退和 identity 直通的分数
   不按阈值过滤；
 - 开启阈值后，即使候选数不超过 topK 也会调用远端 rerank 打分；
 - 默认不开启。先跑一次不带阈值的远端 rerank 评测，按报告里的

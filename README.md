@@ -1,106 +1,73 @@
-# FurryChatbot
+# Terra Chat
 
-一个基于 Next.js 16 和 AI SDK 构建的ai chatbot应用，支持自定义配置多模型、流式对话、文档解析、RAG 检索增强生成和代码沙箱等功能。
+[在线体验](https://furry-chatbot.vercel.app/) · [检索实现](lib/rag/README.md) · [评测方法](evals/README.md) · [流式渲染](docs/artifacts.md)
 
-## 技术栈
+用对话查阅项目资料。点击回答中的 **S1** 可以打开引用段落，核对文件名、页码或段落编号，再切换到下一条出处。
 
-- **框架**: [Next.js 16](https://nextjs.org) (App Router, React 19, RSC, Server Actions)
-- **AI**: [AI SDK 6](https://ai-sdk.dev) 统一接入多种大模型，支持流式输出和工具调用
-- **UI**: [shadcn/ui](https://ui.shadcn.com) + [Radix UI](https://radix-ui.com) + [Tailwind CSS 4](https://tailwindcss.com)
-- **认证**: [Auth.js 5](https://authjs.dev)
-- **数据库**: PostgreSQL + [Drizzle ORM](https://orm.drizzle.team)，支持 pgvector 向量检索
-- **存储**: [Vercel Blob](https://vercel.com/storage/blob) 文件存储
-- **测试**: [Playwright](https://playwright.dev) E2E 测试
+**免密钥体验**　打开首页，点「向量检索超时了怎么办？」。也可以上传一份 UTF-8 的 TXT 或 Markdown，输入文件中出现过的项目名。默认的「资料直查」只展示匹配的原文。当前对话有自己的资料后，检索范围就不再包含示例。
 
-## 功能特性
+![在回答中打开 S1，核对向量检索超时处理的原文](docs/images/reader-source.png)
 
-- **多模型支持**: 通过 AI SDK 接入 OpenAI、Anthropic 等多家模型提供商
-- **流式对话**: 实时流式聊天，支持 markdown 渲染和代码高亮
-- **Artifacts**: 实时预览文档、代码、表格和图片，完成后按需加载编辑器，并支持版本 Diff、保存状态与流错误恢复
-- **RAG 检索增强生成**: 支持文档上传解析（PDF/DOCX/XLSX/PPTX/TXT），pgvector 与 PostgreSQL lexical 检索经 RRF 融合，并可用阿里云百炼 Qwen3-Rerank 重排序
-- **项目知识库**: 一个项目可包含多个会话和共享文件库，项目会话自动检索项目资料，同时保留会话自己的附件
-- **网络搜索**: 集成 Tavily 搜索引擎，实时获取网络信息
-- **图片生成**: 支持 AI 图片生成（SiliconFlow FLUX）
-- **多模态输入**: 支持文本和文件混合输入
-- **代码编辑器**: 内嵌 CodeMirror，支持语法高亮和编辑
-- **主题切换**: 支持亮色/暗色主题
-- **对话管理**: 对话历史持久化，支持公开/私密设置
+## 连接模型
 
-## 本地运行
+在「连接模型」中选择协议，填写服务商的 API 基址、密钥和模型 ID。回到对话，在输入框下方切换模型。支持 OpenAI Responses、兼容 Chat Completions 的接口、Anthropic Messages 和阿里云百炼。生产环境要求使用公网 HTTPS 接口。
 
-需要配置以下环境变量（参考 [.env.example](.env.example)）：
+密钥在服务端加密保存。生成回答时，请求会把密钥、相关对话与资料片段发送到你指定的模型接口，费用由服务商按你的账户计收。建议先注册再添加密钥，访客清除浏览器数据后可能无法再管理原会话和密钥。分享对话前请检查消息中已经出现的引文。
 
-- `AUTH_SECRET` — 认证密钥，用于加密会话
-- `BLOB_READ_WRITE_TOKEN` — 公开图片附件使用的 Vercel Blob 存储 Token
-- `PRIVATE_BLOB_READ_WRITE_TOKEN` — 项目知识文件使用的独立私有 Vercel Blob 存储 Token
-- `POSTGRES_URL` — PostgreSQL 数据库连接串
-- `ENCRYPTION_KEY` — API Key 加密密钥（AES-256-GCM）
+## 实现细节
 
-可选的功能 Key：
+- **资料范围**　同一用户重复上传已就绪的相同内容时复用索引。项目和对话可以各自关联同一份资料。移除一个关联后，其他关联继续有效。打开原文时服务端重新检查访问权限。
+- **混合检索**　向量查询和中文全文查询并行执行，RRF 合并排名。一路超时会取消进行中的查询，另一路仍可返回。两路都失败时返回检索错误。详见[检索与引用](lib/rag/README.md)。
+- **评测**　可以离线回放不同重排阈值，检查保留了多少段证据，多少道无答案题仍有返回。见[历史样本与回放命令](evals/README.md#离线回放重排阈值)。
+- **流式文档**　预览和编辑分开加载，按批合并增量文本。可用固定输入重放 Markdown 解析，另从 Next.js 生产构建清单统计入口 JS。见[测试与性能](docs/artifacts.md#测试与性能)。
 
-- `LLAMA_CLOUD_API_KEY` — 文档解析（LlamaCloud）
-- `IMAGE_GEN_API_KEY` — AI 图片生成（SiliconFlow）
-- `ZHIPU_API_KEY` — 文本嵌入模型（智谱 Embedding-3）
-- `ALIYUN_RERANK_API_KEY` — 阿里云百炼工作空间 API Key（Qwen3-Rerank）
-- `ALIYUN_RERANK_BASE_URL` — 百炼工作空间 API 基址，包含 `/api/v1`
-- `TAVILY_API_KEY` — 网络搜索（Tavily）
+## 本地启动
+
+使用 Node.js 24、pnpm 9.12.3 和支持 pgvector 的 PostgreSQL。中文分词依赖 nodejieba，缺少预编译文件时需要 Python、make 和 C++ 编译器。
 
 ```bash
-# 安装依赖
-pnpm install
+pnpm install --frozen-lockfile
+cp -n .env.example .env.local
+```
 
-# 初始化数据库
+在 `.env.local` 填写 `POSTGRES_URL` 和 `AUTH_SECRET`。数据库用户需能使用 vector 扩展。若要保存模型设置，再填写 `ENCRYPTION_KEY`。两项密钥分别用 `openssl rand -base64 32` 生成，妥善保管。直查无需 Blob、外部解析或模型服务。
+
+```bash
 pnpm db:migrate
-
-# 启动开发服务器
 pnpm dev
 ```
 
-应用将在 [localhost:3000](http://localhost:3000) 启动。
+访问 [localhost:3000](http://localhost:3000)。本地用 `pnpm start` 验证生产包时，先将 `NEXTAUTH_URL` 设为本机实际访问的回环地址。**`pnpm build` 先执行数据库迁移**，构建前务必核对目标数据库。Vercel 使用项目中的环境变量，正常启用 BotID。
 
-## 常用命令
+| 功能 | 条件 |
+| --- | --- |
+| 访客试用 | 每小时最多 60 条消息，最多保存 20 份 TXT 或 Markdown，每份不超过 64 KB |
+| 项目与对话资料 | 小文本可直接写入 PostgreSQL。非文本上传需登录。图片使用公开 Blob，知识文件使用独立私有 Blob |
+| 向量索引和外部解析 | 私有 Blob、智谱 Embedding。PDF、DOCX、XLSX、PPTX 还需 LlamaCloud。托管平台的请求体限制可能低于应用上限 |
+| 远程重排 | 百炼工作空间的密钥和基址。相关度阈值默认关闭 |
+| 可选服务 | Redis、Tavily 和图片生成的配置见 [.env.example](.env.example) |
+
+## 验证
 
 ```bash
-pnpm dev          # 开发模式
-pnpm build        # 构建生产版本
-pnpm start        # 启动生产服务
-pnpm lint         # 代码检查
-pnpm format       # 代码格式化
-pnpm test         # 运行 E2E 测试
-pnpm test:unit    # 运行单元测试与 RAG 评测契约测试
-pnpm test:artifacts # 运行 Artifact Markdown 与流状态单测
-pnpm perf:artifacts # 运行本地 Artifact 固定压力基准
-pnpm eval:rag:smoke # 运行离线 RAG smoke 评测
-pnpm eval:rag:real  # 运行 quick 中英文及项目场景真实评测
-pnpm eval:rag:full  # 运行完整中英文四策略评测
-pnpm db:generate  # 生成数据库迁移文件
-pnpm db:migrate   # 执行数据库迁移
-pnpm db:studio    # 打开 Drizzle Studio
+pnpm lint
+pnpm exec tsc --noEmit
+pnpm test:unit
+pnpm test:artifacts
+pnpm eval:rag:smoke
 ```
 
-## Playwright 浏览器测试
+[数据库与浏览器工作流](.github/workflows/playwright.yml) 创建独立的 pgvector 测试库，执行迁移、[数据库集成测试](evals/README.md#可选的本地-postgresql-集成测试)和 Playwright。模型连接测试使用本地 HTTP 服务模拟流式返回，前端、服务端、模型 SDK 和引用解析走实际代码。
 
-仓库包含可运行的 Playwright 端到端用例，但能否直接在本机执行取决于操作系统支持和浏览器动态库。Playwright 1.51 **不支持 Ubuntu 26.04**；在该系统上运行下面的标准安装命令会失败，不要把 fallback 提示当成安装成功：
+在支持 Playwright 的系统上使用专用测试库，先完成迁移并关闭已有开发服务器，再执行以下命令。用例会写入用户和对话数据。
 
 ```bash
-# 仅适用于 Playwright 1.51 支持的 Linux 版本；Ubuntu 26.04 不可用
 pnpm exec playwright install --with-deps chromium
-```
-
-`playwright.config.ts` 会自动启动 `pnpm dev`，并等待 `/ping` 可用；如果本地已经启动开发服务器，则直接复用。运行前仍需按本页“本地运行”章节准备 `.env.local`、PostgreSQL 和认证所需配置。
-
-```bash
-# 运行全部 Playwright E2E 测试
 pnpm test
-
-# 只运行 Artifact 桌面与移动端回归（当前 7 个场景）
-pnpm exec playwright test tests/e2e/artifacts.test.ts --project=e2e
-
-# 打开最近一次 HTML 报告
 pnpm exec playwright show-report
 ```
 
-Artifact 浏览器用例会在浏览器内 mock timed `ReadableStream` 和文档 API，覆盖 text、code、sheet、image 的流式预览、完成态编辑器、关闭响应、空文档保存失败和错误恢复。`pnpm test:artifacts` 是 Markdown parser 与 stream reducer 的快速单元测试，不会启动浏览器。
+`pnpm perf:artifacts` 读取最近一次生产构建并运行本地压力测试。外部检索评测可能产生费用，先阅读[数据集和服务要求](evals/README.md)。
 
 ### Ubuntu 26.04
 
@@ -137,57 +104,6 @@ find ~/.cache/ms-playwright -path "*/chrome-linux/headless_shell" -type f \
 
 上述两包安装完成后，项目知识库聚焦用例已在 WSL2 Ubuntu 26.04 上通过。GitHub Actions 工作流仍会在受支持的 runner 上安装 Chromium 并运行 `pnpm test`。
 
-## 项目结构
+## 相关文档
 
-```
-app/              — Next.js App Router 页面和布局
-components/       — React UI 组件 (ui/ 为通用基础组件)
-lib/ai/           — 模型/提供商/提示词和工具集成
-lib/db/schema.ts  — Drizzle ORM 数据模型定义
-lib/rag/          — RAG 检索增强生成相关逻辑
-lib/artifacts/    — Artifact 服务端逻辑
-tests/e2e/        — Playwright E2E 测试
-```
-
-## RAG 检索评测
-
-主动检索和模型工具调用共用同一条流水线：
-
-```text
-pgvector 稠密检索 + PostgreSQL lexical 全文检索
-→ Reciprocal Rank Fusion
-→ 可选阿里云百炼 qwen3-rerank
-```
-
-先运行无需数据库或 API Key 的离线校验：
-
-```bash
-pnpm eval:rag:smoke
-```
-
-配置外部服务后，默认运行中英文与项目场景 quick profile；完整基线使用 `eval:rag:full`：
-
-```bash
-pnpm eval:rag:real
-pnpm eval:rag:full
-```
-
-full profile 当前覆盖 35 个 FinanceBench 英文 case、30 个 RGB 中文 case 和 10 个
-中英项目场景，并分别报告文档召回、具体证据召回/覆盖、上下文精确率、拒答误检和延迟。
-环境要求、预检、手工单策略运行和完整指标口径见 [`evals/README.md`](evals/README.md)。
-首次记录真实基线前不填入推测数值：
-
-| 策略 | Document Recall@5 | Evidence Recall@5 | Context Precision@5 | P95 延迟 |
-| --- | --- | --- | --- | --- |
-| Vector | Run `pnpm eval:rag:full` | Run `pnpm eval:rag:full` | Run `pnpm eval:rag:full` | Run `pnpm eval:rag:full` |
-| Lexical | Run `pnpm eval:rag:full` | Run `pnpm eval:rag:full` | Run `pnpm eval:rag:full` | Run `pnpm eval:rag:full` |
-| Hybrid | Run `pnpm eval:rag:full` | Run `pnpm eval:rag:full` | Run `pnpm eval:rag:full` | Run `pnpm eval:rag:full` |
-| Hybrid + rerank | Run `pnpm eval:rag:full` | Run `pnpm eval:rag:full` | Run `pnpm eval:rag:full` | Run `pnpm eval:rag:full` |
-
-## 文档与开发约定
-
-- [项目文档目录](docs/README.md) — 架构文档、变更记录、设计计划及其维护状态
-- [仓库工作约定](AGENTS.md) — 开发流程、验证要求和文档治理规则
-- [OpenSpec 变更记录](openspec/changes/) — 功能 proposal、design、specs 与 tasks
-
-文档描述与代码不一致时，以已验证的代码和配置为准，并在同一次变更中更新相应文档。
+[项目文档目录](docs/README.md) · [开发约定](AGENTS.md) · [变更记录](openspec/changes/)

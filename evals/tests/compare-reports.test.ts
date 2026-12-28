@@ -70,3 +70,28 @@ test("comparisons across different case sets are flagged", () => {
   );
   assert.match(warnings[0] ?? "", /not comparable/u);
 });
+
+test("degraded or failed reports are rejected on either side of a comparison", () => {
+  for (const failed of [
+    report({ incompleteCount: 1 }),
+    report({ lexicalErrorCount: 1 }),
+    report({ errorCount: 1 }),
+    report(
+      {},
+      {
+        rerankerAttempts: [
+          { status: "failed", reranker: "aliyun/qwen3-rerank" },
+        ],
+      }
+    ),
+  ]) {
+    assert.throws(
+      () => compareReports(failed, report({}), 0.02),
+      /Cannot compare base/u
+    );
+    assert.throws(
+      () => compareReports(report({}), failed, 0.02),
+      /Cannot compare candidate/u
+    );
+  }
+});
