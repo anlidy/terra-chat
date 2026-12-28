@@ -18,5 +18,6 @@ export const isTestEnvironment = Boolean(
 );
 
 export const guestRegex = /^guest-(?:\d+|[a-f0-9-]{36})$/;
+export const guestProbeCookie = "terra-guest-probe";
 
 export const DUMMY_PASSWORD = generateDummyPassword();

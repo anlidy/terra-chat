@@ -7,6 +7,9 @@ import { ThemeProvider } from "@/components/theme-provider";
 import "./globals.css";
 import { SessionProvider } from "next-auth/react";
 
+const title = "Terra Chat · 文档问答";
+const description = "从会话附件和项目资料中查找答案，按引用核对原文。";
+
 export const metadata: Metadata = {
   metadataBase: new URL(
     process.env.VERCEL_PROJECT_PRODUCTION_URL
@@ -15,8 +18,15 @@ export const metadata: Metadata = {
           process.env.NEXTAUTH_URL ??
           "http://localhost:3000")
   ),
-  title: "Terra Chat · 文档问答",
-  description: "从会话附件和项目资料中查找答案，按引用核对原文。",
+  title,
+  description,
+  openGraph: {
+    title,
+    description,
+    type: "website",
+    siteName: "Terra Chat",
+    locale: "zh_CN",
+  },
 };
 
 const LIGHT_THEME_COLOR = "hsl(0 0% 100%)";

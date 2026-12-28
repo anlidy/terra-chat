@@ -1,6 +1,10 @@
 import { type NextRequest, NextResponse } from "next/server";
 import { getToken } from "next-auth/jwt";
-import { guestRegex, secureSessionCookie } from "./lib/constants";
+import {
+  guestProbeCookie,
+  guestRegex,
+  secureSessionCookie,
+} from "./lib/constants";
 
 export async function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
@@ -13,8 +17,13 @@ export async function proxy(request: NextRequest) {
     return new Response("pong", { status: 200 });
   }
 
-  if (pathname.startsWith("/api/auth")) {
+  if (pathname === "/welcome" || pathname.startsWith("/api/auth")) {
     return NextResponse.next();
+  }
+
+  // Link checkers only need the status and headers. Don't open a guest session.
+  if (pathname === "/" && request.method === "HEAD") {
+    return NextResponse.rewrite(new URL("/welcome", request.url));
   }
 
   const token = await getToken({
@@ -26,9 +35,20 @@ export async function proxy(request: NextRequest) {
   if (!token) {
     const redirectUrl = encodeURIComponent(pathname + request.nextUrl.search);
 
-    return NextResponse.redirect(
+    const response = NextResponse.redirect(
       new URL(`/api/auth/guest?redirectUrl=${redirectUrl}`, request.url)
     );
+    // Reuse the first redirect to check whether the browser keeps cookies.
+    // This marker carries no identity and never grants access.
+    response.cookies.set(guestProbeCookie, "1", {
+      httpOnly: true,
+      maxAge: 60,
+      path: "/api/auth/guest",
+      sameSite: "lax",
+      secure: secureSessionCookie,
+    });
+    response.headers.set("Cache-Control", "private, no-store");
+    return response;
   }
 
   const isGuest = guestRegex.test(token?.email ?? "");

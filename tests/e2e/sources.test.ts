@@ -63,6 +63,7 @@ test("private notes use the current chat scope and stop resolving after removal"
   );
   await chatPage.sendUserMessage("北极星计划");
   await expect(page).toHaveURL(chatURL);
+  await expect(page.getByTestId("message-attachments")).toContainText("MD");
   const answer = page.getByTestId("message-assistant").first();
   await expect(answer).toContainText("周五");
   await expect(answer.getByTestId("source-link")).toHaveCount(1);

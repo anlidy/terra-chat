@@ -66,7 +66,7 @@ export const PreviewAttachment = ({
           </Button>
         ) : (
           <span className="pr-1 text-muted-foreground text-xs">
-            {contentTypeToLabel(contentType)}
+            {contentTypeToLabel(contentType, name)}
           </span>
         )}
       </div>
@@ -126,7 +126,12 @@ export const PreviewAttachment = ({
   );
 };
 
-function contentTypeToLabel(contentType: string): string {
+function contentTypeToLabel(contentType: string, name: string): string {
+  // The text store serves Markdown as inert plain text. Keep the original
+  // format visible on the attachment without changing its download MIME type.
+  if (contentType === "text/plain" && /\.(md|markdown)$/i.test(name)) {
+    return "MD";
+  }
   const mapping: Record<string, string> = {
     "application/pdf": "PDF",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document":
@@ -135,6 +140,7 @@ function contentTypeToLabel(contentType: string): string {
     "application/vnd.openxmlformats-officedocument.presentationml.presentation":
       "PPTX",
     "text/plain": "TXT",
+    "text/markdown": "MD",
   };
   return mapping[contentType] ?? "FILE";
 }
